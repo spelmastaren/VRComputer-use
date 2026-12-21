@@ -1,0 +1,31 @@
+[package]
+name = "vrcu-server"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.91"
+license = "GPL-3.0-or-later"
+description = "Helps the VR Computer use devices find each other and connect directly"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+iroh-base = { version = "1", features = ["key"] }
+iroh-relay = { version = "1.7", features = ["server"] }
+rand = "0.9"
+rcgen = { version = "0.14", features = ["x509-parser"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+time = "0.3"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "macros", "signal"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+strip = true
