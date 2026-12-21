@@ -40,7 +40,8 @@ public final class RoomActivity extends Activity {
 
     private void leave(String error) {
         if (isFinishing()) return;
-        startActivity(new Intent(this, SetupActivity.class).putExtra(ERROR, error));
+        startActivity(new Intent(this, SetupActivity.class).putExtra(ERROR, error)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         finish();
     }
 

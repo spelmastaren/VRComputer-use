@@ -41,7 +41,7 @@ public final class SetupActivity extends Activity {
 
         String error = getIntent().getStringExtra(RoomActivity.ERROR);
         if (error != null) text("Rummet kunde inte öppnas: " + error, 18);
-        enter = button("Öppna skärmarna", v -> startActivity(new Intent(this, RoomActivity.class)));
+        enter = button("Öppna skärmarna", v -> openRoom());
 
         text("Datorn", 24);
         EditText address = field("Datorns adress", settings.address(), false);
@@ -80,6 +80,13 @@ public final class SetupActivity extends Activity {
     @Override protected void onDestroy() {
         work.shutdownNow();
         super.onDestroy();
+    }
+
+    private void openRoom() {
+        // Without the category the headset opens the room as one more flat window.
+        startActivity(new Intent(this, RoomActivity.class).addCategory("com.oculus.intent.category.VR")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        finish();
     }
 
     private void showPaired() {
