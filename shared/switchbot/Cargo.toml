@@ -1,0 +1,31 @@
+[package]
+name = "vrcu-switchbot"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Check whether the VRComputer-use host is on, and start it with a SwitchBot Bot"
+
+[[bin]]
+name = "vrcu-power"
+path = "src/bin/vrcu-power.rs"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+clap = { version = "4", features = ["derive"] }
+dirs = "6"
+hmac = "0.12"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+ureq = { version = "3", features = ["json"] }
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", default-features = false, features = ["async-secret-service", "tokio", "crypto-rust"] }
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3", default-features = false, features = ["windows-native"] }
+
+[dev-dependencies]
+tempfile = "3"
