@@ -3,3 +3,4 @@ build/
 .cxx/
 local.properties
 /libs/
+/app/src/main/jniLibs/

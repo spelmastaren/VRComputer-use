@@ -30,11 +30,30 @@ jobs:
         with:
           path: ~/.android/debug.keystore
           key: vr-debug-key
+      # The connection library belongs to another part and is not on this branch yet.
+      - uses: actions/checkout@v4
+        with:
+          ref: c4fc44decae5c8de8667ba4acc48afab8e3999c0
+          path: link-source
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/bin/cargo-ndk
+            link-source/shared/link/target
+          key: vr-link-c4fc44d-1
+      - name: Build the connection library
+        working-directory: link-source/shared/link
+        run: |
+          rustup toolchain install stable --profile minimal --target aarch64-linux-android
+          command -v cargo-ndk || cargo +stable install cargo-ndk --locked
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          cargo +stable ndk -t arm64-v8a -P 29 -o "$GITHUB_WORKSPACE/vr/app/src/main/jniLibs" build --release --locked --features jni
       - run: ./gradlew --no-daemon :core:test :app:assembleDebug
       - name: Check that the native libraries are in the app
         run: |
           unzip -l app/build/outputs/apk/debug/app-debug.apk > contents.txt
-          for lib in vrcu moonlight-core openxr_loader c++_shared; do
+          for lib in vrcu vrcu_link moonlight-core openxr_loader c++_shared; do
             grep "lib/arm64-v8a/lib$lib.so" contents.txt
           done
       - uses: actions/upload-artifact@v4
