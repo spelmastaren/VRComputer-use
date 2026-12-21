@@ -4,7 +4,7 @@ plugins {
 
 android {
     namespace = 'se.vrcu.vr'
-    compileSdk = 36
+    compileSdk = 37
     ndkVersion = rootProject.ext.ndkVersion
 
     defaultConfig {

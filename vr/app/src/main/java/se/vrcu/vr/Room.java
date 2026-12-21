@@ -140,7 +140,8 @@ final class Room implements NativeRoom.Callbacks {
         String text = detail;
         if (state == State.CONNECTED && !problems.isEmpty()) {
             Map.Entry<String, String> first = problems.entrySet().iterator().next();
-            text = "Skärm " + first.getKey() + ": " + first.getValue();
+            Screen screen = screens.get(first.getKey());
+            text = (screen == null ? "Skärm" : screen.monitor().name()) + ": " + first.getValue();
         }
         return ControlPanel.build(new ControlPanel.Input(state, text, latency, !headsetControls, menuOpen,
                 canStart, workspace.placing(), handsSeen, forceKeyboard, forceTrackpad, showRoom));
