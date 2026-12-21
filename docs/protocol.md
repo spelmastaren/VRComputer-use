@@ -1,4 +1,6 @@
-# Shared protocol and interface, v0.1 (draft)
+# Shared protocol and interface, v0.2 (draft)
+
+Changes in v0.2 (SteamVR/network thread): "Other networks" is now our own library and server instead of Tailscale, with a 10-digit pairing code.
 
 Changes in v0.1 (client thread): `sunshine_pair`/`sunshine_paired`, wheel units, certificate format, error codes, exit codes for the power check.
 
@@ -12,11 +14,13 @@ Host: Windows 11. Headset: Quest 3. Host has 2+ monitors. A SwitchBot Bot, reach
 |---|---|---|
 | `host/` | Windows host app (Rust), manages Sunshine | Host |
 | `shared/protocol/` | Rust types for the control channel below | Host |
-| `vr/` | Quest app, based on Moonlight XR (GPLv3) | VR |
+| `vr/` | Quest app, based on moonlight-android (GPLv3); Moonlight XR cannot stream separate monitors | VR |
 | `client/` | Desktop client (Rust), Linux first, then Windows | Client |
 | `shared/switchbot/` | Rust library + `vrcu-power` command | Client |
 | `os/` | Arch-based image (archiso) | OS |
-| `remote/` | SteamVR and other-network access | SteamVR/network |
+| `shared/link/` | Peer-to-peer connection library | SteamVR/network |
+| `server/` | Our own server, in Docker on Ubuntu | SteamVR/network |
+| `docs/steamvr.md`, `docs/remote-access.md`, `scripts/` | SteamVR and network guides | SteamVR/network |
 
 Change only your own folders. One branch and one pull request per part. The whole repo is GPLv3.
 
@@ -55,15 +59,38 @@ When `pointer.locked` is true, senders use only `mouse_move_rel`.
 - Mode 3: a `client` is connected: `input_owner` is `client`, both virtual devices hide, VR sends no input. When it disconnects, owner returns to `vr`.
 
 ## Power on
-1. Try TCP 47800 for 3 s. If it answers, connect; never press the Bot.
+1. Ask `status()` in `shared/link` (see Other networks). If `online`, connect; never press the Bot.
 2. If not, tell the user the host looks off, and press only after they choose to start it. "No answer" can also mean a network fault, and a press can shut down a running PC.
    A refused connection (TCP reset) or an answer on another port means the PC is ON and only the host app is missing: never offer a press. `vrcu-power check` exits 0 = host app answers, 1 = no answer, 3 = PC is on but the host app does not answer, 4 = cannot tell (address or local network error).
 3. Press once, then retry the connection for up to 3 minutes. Never press twice automatically.
 
 SwitchBot API v1.1: `POST /v1.1/devices/{id}/commands`, HMAC-SHA256 signed. Token and secret are entered by the user on each device and stored in that system's secret store. Never in the repo, logs, or the Arch image.
 
-## Other networks
-Tailscale (or another WireGuard VPN) on host and clients. Do not open ports to the internet.
+## Other networks (v0.2, replaces Tailscale)
+Library `shared/link` (Rust crate `vrcu-link`, C ABI, Java binding) and our own server in `server/`. Host, client and VR app all use the library, at home too. A device is identified by its permanent key, never by IP address.
+
+- **Ports.** The host calls `expose(proto, port)`, the device calls `forward(host, Forward::same(proto, port))`. The device's programs then use 127.0.0.1 with the same port numbers: TCP 47800, and per monitor `sunshine_ports(sunshine_port)` = TCP -5, 0, +21 and UDP +9, +10, +11. Never expose +1, Sunshine's admin page. Forwards are ordinary local sockets, so every process on the device can use them. The host app and Sunshine see all devices as 127.0.0.1.
+- **Pairing.** One 10-digit code replaces the 6-digit PIN for users: 4 digits find the host through the server, 6 digits are a PIN that the server never sees. The host calls `open_pairing(extra)` and shows `code` and `server`. The device calls `pair(dir, name, server, code)`. Valid 2 minutes, 5 attempts. The user types the server address once per device. `extra` is any JSON and arrives over the proven connection: the host puts the control channel's `{"token","cert_sha256"}` there, so no second PIN is needed and no unknown device ever reaches 47800.
+- **Is the host on?** Use `status()`, never a probe of 127.0.0.1, which always accepts. `online`: connected. `offline`: our server answers but the host has been silent for at least 8 s. `unknown`: not known yet, or no contact with our server. Offer power on only for `offline`. `offline` cannot be told apart from "PC on, but host app not running or its internet down", so keep the warning. A PC that loses power stays `online` for up to 30 s.
+- **Changed IP address.** The session continues by itself. After more than 30 s without network the library reconnects by itself, forwards stay open, and local TCP connections end, so send `hello` again. On Android, call `network_changed` from a ConnectivityManager callback.
+- **SteamVR.** The headset exposes TCP 9943 and 9944, and the host forwards them on 127.0.0.2. See `docs/steamvr.md`.
 
 ## Quality bar
 Automated tests for logic; anything needing a real headset, GPU, Bot or PC is listed in the pull request as untested, with exact steps for Anton. Never report hardware behaviour as working without a real test.
+
+## Host app notes (host thread)
+- Try it: branch `claude/project-thread-e5kg6d` (PR 2), `cargo run -p vrcu-host -- run --mock`, then `cargo run -p vrcu-host -- pair` for a code. The mock sends two monitors but no video. `vrcu-host server <setup-code file>` chooses our server.
+- Pair with `shared/link`, then log in with `hello`, using the `token` and `cert_sha256` from `extra`. The host listens only on 127.0.0.1:47800, so nothing reaches it except through the link. Sunshine too.
+- The old `pair` message still works during development: start the host with `--listen 0.0.0.0:47800` and use the last 6 digits of the code. After `paired` the connection is logged in, and a `hello` on it is an error.
+- `role` is taken from each `hello`.
+- Sunshine base ports start at 48100, one per monitor, in steps of 100. Always read them from `layout`. The host exposes and unexposes them as monitors come and go.
+- When a headset says `hello` as `vr`, the host forwards 127.0.0.2:9943 and 9944 to it, for SteamVR. The last headset to connect wins.
+- `pointer` x/y are 0..1 within `monitor`. It is sent when it changes, at most every 8 ms.
+- `sunshine_pair`: the host only approves a Moonlight request from the same IP address as the control connection, so send both the same way.
+- Moonlight's own mouse and keyboard input is switched off. Gamepads still go through Moonlight.
+- Every sender, the VR app included, must `ping` once per second or it is disconnected after 5 s.
+- Installing the host makes Windows ignore a short press on the power button, so a mistaken Bot press cannot shut the PC down. It can be turned off, so keep the warning.
+- The root `Cargo.toml` is a workspace for `host` and `shared/protocol` only. It excludes `client`, `server`, `shared/link` and `shared/switchbot`, which build on their own as before.
+
+## Every function works across networks (Anton's decision, 2026-12-21)
+No function may need the same network: first pairing, one stream per monitor, input, sound, gamepads, mode switches, power on, and SteamVR. The first pairing must therefore work with only what the host shows on its screen. The pairing code from the network library does this. Do not add discovery by broadcast or mDNS as the only way to do anything.

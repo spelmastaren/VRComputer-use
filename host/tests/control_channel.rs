@@ -10,6 +10,7 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, SignatureScheme};
 use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tokio_rustls::client::TlsStream;
@@ -129,7 +130,7 @@ impl Host {
     }
 
     async fn pair(&self, role: &str) -> (Device, String) {
-        let pin = self.admin(Command::StartPairing).await.unwrap().pin.unwrap();
+        let pin = self.admin(Command::StartPairing).await.unwrap().pairing.unwrap().code;
         let mut device = Device::open(self.address).await;
         device.send(json!({"type": "pair", "pin": pin, "name": role, "role": role})).await;
         let paired = device.expect("paired").await;
@@ -229,4 +230,62 @@ async fn a_client_computer_takes_over_until_it_is_removed() {
     let mut client = Device::open(host.address).await;
     client.send(json!({"type": "hello", "token": token, "role": "client", "version": 0})).await;
     assert_eq!(client.expect("error").await["code"], "auth_failed");
+}
+
+/// The whole way from a new device on another network: the code on the screen,
+/// our server, the encrypted connection and the control channel inside it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_pairs_and_connects_through_our_server() {
+    let data = tempfile::tempdir().unwrap();
+    let config = vrcu_server::Config {
+        address: "127.0.0.1".into(),
+        bind: std::net::Ipv4Addr::LOCALHOST.into(),
+        relay_port: 0,
+        discovery_port: 0,
+        control_port: 0,
+    };
+    let server = vrcu_server::Running::start(data.path(), config).await.unwrap();
+    let host = Host::start().await;
+    assert!(host.admin(Command::SetServer { code: Some("nonsense".into()) }).await.is_err());
+    let report = host.admin(Command::SetServer { code: Some(server.setup.encode()) }).await.unwrap();
+    assert_eq!(report.server.as_deref(), Some("127.0.0.1"));
+
+    let shown = host.admin(Command::StartPairing).await.unwrap().pairing.unwrap();
+    assert_eq!((shown.code.len(), &shown.problem), (10, &None));
+    let dir = tempfile::tempdir().unwrap();
+    let paired = vrcu_link::pair(dir.path(), "Quest 3", &shown.server.unwrap(), &shown.code).await.unwrap();
+    assert_eq!(host.admin(Command::Status).await.unwrap().pairing, None, "the code has been used");
+
+    let link = vrcu_link::Link::start(dir.path(), "Quest 3", false).await.unwrap();
+    let local = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let forward = vrcu_link::Forward { proto: vrcu_link::Proto::Tcp, listen: local, port: host.address.port() };
+    link.forward(paired.id, forward).await.unwrap();
+    assert!(link.wait_connected(paired.id, Duration::from_secs(20)).await);
+    let mut device = Device::open(local).await;
+    assert_eq!(paired.extra["cert_sha256"], device.cert_sha256.as_str());
+    device.send(json!({"type": "hello", "token": paired.extra["token"], "role": "vr", "version": 0})).await;
+    assert_eq!(device.expect("layout").await["monitors"].as_array().unwrap().len(), 2);
+
+    let report = host.admin(Command::Status).await.unwrap();
+    assert_eq!(report.devices.len(), 1);
+    assert!(report.devices[0].connected && report.devices[0].route.is_some(), "{:?}", report.devices);
+    assert_eq!(report.devices[0].name, "Quest 3");
+
+    let mut tcp = TcpStream::connect(local).await.unwrap();
+    tcp.write_all(b"hello, is this TLS?").await.unwrap();
+    assert!(timeout(Duration::from_secs(5), tcp.read(&mut [0; 16])).await.unwrap().unwrap() > 0);
+
+    host.admin(Command::RemoveDevice { id: report.devices[0].id.clone() }).await.unwrap();
+    timeout(Duration::from_secs(5), link.wait_disconnected(paired.id)).await.unwrap();
+    // It keeps calling, but nothing answers behind the forwarded port. A TLS
+    // server would answer this with an alert.
+    for _ in 0..10 {
+        if let Ok(mut tcp) = TcpStream::connect(local).await {
+            let _ = tcp.write_all(b"hello, is this TLS?").await;
+            let answer = timeout(Duration::from_millis(300), tcp.read(&mut [0; 16])).await;
+            assert!(!matches!(answer, Ok(Ok(1..))), "a removed device got back in");
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    server.stop().await;
 }

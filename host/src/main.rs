@@ -27,7 +27,9 @@ enum Command {
         /// Where settings and pairings are kept
         #[arg(long)]
         data_dir: Option<PathBuf>,
-        #[arg(long, default_value_t = SocketAddr::from(([0, 0, 0, 0], CONTROL_PORT)))]
+        /// Paired devices come through this computer's own address. Another
+        /// address also accepts devices that connect directly.
+        #[arg(long, default_value_t = SocketAddr::from(([127, 0, 0, 1], CONTROL_PORT)))]
         listen: SocketAddr,
         /// Path to sunshine.exe, if it is not in Program Files
         #[arg(long)]
@@ -35,10 +37,20 @@ enum Command {
         #[arg(long, hide = true)]
         service_data: bool,
     },
-    /// Show a PIN for connecting a new device
+    /// Show a code for connecting a new device
     Pair {
         #[arg(long)]
         data_dir: Option<PathBuf>,
+    },
+    /// Choose the server that lets devices on other networks find this computer
+    Server {
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+        /// The `setup-code` file from the server's data folder. It is a secret.
+        setup_code_file: Option<PathBuf>,
+        /// Stop using a server
+        #[arg(long)]
+        none: bool,
     },
     /// Show monitors and devices as JSON
     Status {
@@ -46,8 +58,15 @@ enum Command {
         data_dir: Option<PathBuf>,
     },
     /// Install as a Windows service, so it works from the login screen
+    ///
+    /// Also makes Windows ignore a short press on the power button, so that a
+    /// SwitchBot can't shut the computer down by mistake.
     #[cfg(windows)]
-    Install,
+    Install {
+        /// Leave the power button as it is
+        #[arg(long)]
+        keep_power_button: bool,
+    },
     /// Remove the Windows service
     #[cfg(windows)]
     Uninstall,
@@ -100,7 +119,19 @@ fn main() -> Result<()> {
         }
         Command::Pair { data_dir } => {
             let report = admin::request(&dirs(data_dir), Admin::StartPairing)?;
-            println!("PIN: {} (valid for 2 minutes)", report.pin.unwrap_or_default());
+            let pairing = report.pairing.ok_or_else(|| anyhow::anyhow!("the code was used at once"))?;
+            println!("Code: {} (valid for 2 minutes)", pairing.code);
+            match (pairing.server, pairing.problem) {
+                (Some(server), _) => println!("Server: {server}"),
+                (None, problem) => println!("Only on this network: {}", problem.unwrap_or_default()),
+            }
+            Ok(())
+        }
+        Command::Server { data_dir, setup_code_file, none } => {
+            let code = setup_code_file.map(std::fs::read_to_string).transpose()?;
+            anyhow::ensure!(code.is_some() != none, "give either a file or --none");
+            let report = admin::request(&dirs(data_dir), Admin::SetServer { code })?;
+            println!("Server: {}", report.server.as_deref().unwrap_or("none"));
             Ok(())
         }
         Command::Status { data_dir } => {
@@ -108,11 +139,16 @@ fn main() -> Result<()> {
             Ok(())
         }
         #[cfg(windows)]
-        Command::Install => {
-            let sunshine = vrcu_host::sunshine::find_executable().ok_or_else(|| {
-                anyhow::anyhow!("install Sunshine first: https://github.com/LizardByte/Sunshine/releases")
-            })?;
-            vrcu_host::service::install(&sunshine)
+        Command::Install { keep_power_button } => {
+            anyhow::ensure!(
+                vrcu_host::sunshine::find_executable().is_some(),
+                "install Sunshine first: https://github.com/LizardByte/Sunshine/releases"
+            );
+            vrcu_host::service::install(keep_power_button)?;
+            if !keep_power_button {
+                println!("Windows ignorerar nu korta tryck på strömknappen. Avinstallera för att återställa det.");
+            }
+            Ok(())
         }
         #[cfg(windows)]
         Command::Uninstall => vrcu_host::service::uninstall(),

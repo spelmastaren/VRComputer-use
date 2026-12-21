@@ -26,6 +26,7 @@ use windows_sys::Win32::System::RemoteDesktop::WTSGetActiveConsoleSessionId;
 use windows_sys::Win32::System::Threading::*;
 
 use crate::app::data_dirs;
+use crate::store::write_atomic;
 
 const NAME: &str = "VRComputerUseHost";
 const FIREWALL_RULE: &str = "VR Computer Use";
@@ -156,6 +157,50 @@ fn tool(program: &str, arguments: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// What the power button did before, when plugged in and on battery.
+fn power_button_file() -> PathBuf {
+    data_dirs()[0].join("power-button.json")
+}
+
+fn set_power_button(actions: [u32; 2]) -> Result<()> {
+    for (command, action) in ["/setacvalueindex", "/setdcvalueindex"].into_iter().zip(actions) {
+        tool("powercfg", &[command, "SCHEME_CURRENT", "SUB_BUTTONS", "PBUTTONACTION", &action.to_string()])?;
+    }
+    tool("powercfg", &["/setactive", "SCHEME_CURRENT"])
+}
+
+/// The SwitchBot presses the power button. If the computer turns out to be on
+/// already, a press must not shut it down. Holding the button still does.
+fn ignore_power_button() -> Result<()> {
+    let file = power_button_file();
+    if !file.exists() {
+        let output =
+            Command::new("powercfg").args(["/qh", "SCHEME_CURRENT", "SUB_BUTTONS", "PBUTTONACTION"]).output()?;
+        let before =
+            power_actions(&String::from_utf8_lossy(&output.stdout)).context("reading the power button setting")?;
+        write_atomic(&file, &serde_json::to_vec(&before)?)?;
+    }
+    set_power_button([0, 0])
+}
+
+/// The text is translated, but the last two numbers are always the settings
+/// for mains power and battery.
+fn power_actions(output: &str) -> Option<[u32; 2]> {
+    let mut numbers =
+        output.split_whitespace().rev().filter_map(|w| u32::from_str_radix(w.strip_prefix("0x")?, 16).ok());
+    let battery = numbers.next()?;
+    Some([numbers.next()?, battery])
+}
+
+fn restore_power_button() -> Result<()> {
+    let file = power_button_file();
+    if file.exists() {
+        set_power_button(serde_json::from_slice(&std::fs::read(&file)?)?)?;
+        std::fs::remove_file(file)?;
+    }
+    Ok(())
+}
+
 fn program_dir() -> PathBuf {
     std::env::var_os("ProgramFiles").map_or_else(|| r"C:\Program Files".into(), PathBuf::from).join("VRComputerUse")
 }
@@ -173,7 +218,7 @@ fn protect(data: &Path) -> Result<()> {
     tool("icacls", &[&ui, "/grant:r", logged_in, "/Q"])
 }
 
-pub fn install(sunshine: &Path) -> Result<()> {
+pub fn install(keep_power_button: bool) -> Result<()> {
     let manager = ServiceManager::local_computer(
         None::<&str>,
         ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE,
@@ -197,22 +242,16 @@ pub fn install(sunshine: &Path) -> Result<()> {
         }
     }
     protect(&data_dirs()[0])?;
-    for (name, program) in [("host", exe.as_path()), ("Sunshine", sunshine)] {
-        tool(
-            "netsh",
-            &[
-                "advfirewall",
-                "firewall",
-                "add",
-                "rule",
-                &format!("name={FIREWALL_RULE}"),
-                &format!("description={name}"),
-                "dir=in",
-                "action=allow",
-                "profile=private",
-                &format!("program={}", program.display()),
-            ],
-        )?;
+    // Only for direct connections between devices, which know each other's keys.
+    // Sunshine and the control channel can't be reached from the network.
+    let program = format!("program={}", exe.display());
+    let rule = format!("name={FIREWALL_RULE}");
+    tool(
+        "netsh",
+        &["advfirewall", "firewall", "add", "rule", &rule, "dir=in", "action=allow", "protocol=udp", &program],
+    )?;
+    if !keep_power_button {
+        ignore_power_button()?;
     }
     let service = manager.create_service(
         &ServiceInfo {
@@ -253,6 +292,9 @@ pub fn uninstall() -> Result<()> {
     drop(service);
     // Fails when there are no rules, which is what we want.
     let _ = tool("netsh", &["advfirewall", "firewall", "delete", "rule", &format!("name={FIREWALL_RULE}")]);
+    if let Err(e) = restore_power_button() {
+        println!("Kunde inte återställa strömknappen: {e:#}");
+    }
     // Windows removes the service once nothing uses it.
     for _ in 0..50 {
         if manager.open_service(NAME, ServiceAccess::QUERY_STATUS).is_err() {
@@ -261,4 +303,16 @@ pub fn uninstall() -> Result<()> {
         std::thread::sleep(Duration::from_millis(100));
     }
     bail!("Windows has not removed the old service yet; try again after a restart")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_power_button_setting_in_any_language() {
+        let output = "    Möjligt inställningsindex: 003\n    Aktuellt index för nätström: 0x00000003\n    Aktuellt index för batteri: 0x00000001\n\n";
+        assert_eq!(power_actions(output), Some([3, 1]));
+        assert_eq!(power_actions("fel"), None);
+    }
 }

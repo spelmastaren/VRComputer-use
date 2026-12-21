@@ -36,6 +36,8 @@ pub enum Status {
 /// None for the executable means that the app runs without video (mock mode).
 pub struct Sunshine {
     exe: Option<PathBuf>,
+    /// Accept video connections only from this computer.
+    private: bool,
     hub: Arc<Hub>,
     dir: PathBuf,
     http: reqwest::Client,
@@ -64,7 +66,8 @@ fn parse_displays(log: &str) -> Option<Vec<SunshineDisplay>> {
     serde_json::Deserializer::from_str(list).into_iter().next()?.ok()
 }
 
-fn config(dir: &Path, name: &str, port: u16, display: &str, audio: bool) -> String {
+fn config(dir: &Path, launch: &Launch, private: bool) -> String {
+    let Launch { name, port, display, audio, .. } = *launch;
     let path = |file: &str| dir.join(file).display().to_string();
     let entries = [
         ("sunshine_name", name.replace(['\n', '\r', '#'], " ")),
@@ -86,7 +89,9 @@ fn config(dir: &Path, name: &str, port: u16, display: &str, audio: bool) -> Stri
         ("pkey", path("key.pem")),
         ("cert", path("cert.pem")),
     ];
-    entries.iter().map(|(key, value)| format!("{key} = {value}\n")).collect()
+    // Devices reach it through the link, which ends on this computer.
+    let bind = private.then(|| ("bind_address", "127.0.0.1".to_owned()));
+    entries.iter().chain(&bind).map(|(key, value)| format!("{key} = {value}\n")).collect()
 }
 
 struct Launch<'a> {
@@ -98,7 +103,7 @@ struct Launch<'a> {
 }
 
 impl Sunshine {
-    pub fn new(exe: Option<PathBuf>, hub: Arc<Hub>) -> Result<Arc<Self>> {
+    pub fn new(exe: Option<PathBuf>, private: bool, hub: Arc<Hub>) -> Result<Arc<Self>> {
         let dir = hub.with_store(|s| s.dir().join("sunshine"));
         let http = reqwest::Client::builder()
             // Sunshine signs its own certificate. Requests only go to 127.0.0.1.
@@ -108,6 +113,7 @@ impl Sunshine {
             .build()?;
         Ok(Arc::new(Self {
             exe,
+            private,
             hub,
             dir,
             http,
@@ -264,7 +270,7 @@ impl Sunshine {
         let dir = self.dir.join(launch.folder);
         std::fs::create_dir_all(&dir)?;
         let conf = dir.join("sunshine.conf");
-        write_atomic(&conf, config(&dir, launch.name, launch.port, launch.display, launch.audio).as_bytes())?;
+        write_atomic(&conf, config(&dir, launch, self.private).as_bytes())?;
         write_atomic(&dir.join("apps.json"), json!({"env": {}, "apps": [{"name": "Desktop"}]}).to_string().as_bytes())?;
         // Otherwise the last run's list of displays could be read.
         match std::fs::remove_file(dir.join("sunshine.log")) {
@@ -350,9 +356,13 @@ mod tests {
 
     #[test]
     fn a_monitor_name_cannot_add_settings() {
-        let config = config(Path::new("d"), "Evil\nupnp = enabled", 48100, "{bb}", true);
+        let config = {
+            let name = "Evil\nupnp = enabled";
+            config(Path::new("d"), &Launch { folder: "f", name, port: 48100, display: "{bb}", audio: true }, true)
+        };
         assert_eq!(config.lines().filter(|l| l.starts_with("upnp")).count(), 1);
         assert!(config.contains("output_name = {bb}\n") && config.contains("stream_audio = enabled\n"));
+        assert!(config.contains("bind_address = 127.0.0.1\n"));
     }
 
     /// A stand-in for Sunshine's web API that gives one answer per request.

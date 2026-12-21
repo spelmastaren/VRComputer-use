@@ -14,9 +14,10 @@ use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
-use vrcu_protocol::{ErrorCode, FromHost, ToHost, PROTOCOL_VERSION};
+use vrcu_protocol::{ErrorCode, FromHost, Role, ToHost, PROTOCOL_VERSION};
 
 use crate::hub::{Event, Hub};
+use crate::net::Net;
 use crate::store::{sha256_hex, write_atomic};
 use crate::sunshine::Sunshine;
 
@@ -56,7 +57,7 @@ impl Identity {
     }
 }
 
-pub async fn serve(listener: TcpListener, identity: Identity, hub: Arc<Hub>, sunshine: Arc<Sunshine>) {
+pub async fn serve(listener: TcpListener, identity: Identity, hub: Arc<Hub>, net: Arc<Net>, sunshine: Arc<Sunshine>) {
     let identity = Arc::new(identity);
     let logins = Arc::new(Semaphore::new(MAX_LOGINS_AT_ONCE));
     loop {
@@ -70,9 +71,9 @@ pub async fn serve(listener: TcpListener, identity: Identity, hub: Arc<Hub>, sun
                 continue;
             }
         };
-        let (identity, hub, sunshine) = (identity.clone(), hub.clone(), sunshine.clone());
+        let (identity, hub, net, sunshine) = (identity.clone(), hub.clone(), net.clone(), sunshine.clone());
         tokio::spawn(async move {
-            if let Err(e) = connection(stream, peer, slot, &identity, hub, sunshine).await {
+            if let Err(e) = connection(stream, peer, slot, &identity, hub, net, sunshine).await {
                 tracing::info!(%peer, "connection ended: {e:#}");
             }
         });
@@ -108,6 +109,7 @@ async fn connection(
     slot: tokio::sync::OwnedSemaphorePermit,
     identity: &Identity,
     hub: Arc<Hub>,
+    net: Arc<Net>,
     sunshine: Arc<Sunshine>,
 ) -> Result<()> {
     // Mouse movement is many small messages that must not wait for each other.
@@ -123,18 +125,20 @@ async fn connection(
                 Ok((device, token)) => {
                     let cert_sha256 = identity.cert_sha256.clone();
                     send(&mut sink, &FromHost::Paired { token, cert_sha256 }).await?;
-                    Ok(device)
+                    Ok((device, role))
                 }
                 Err(refusal) => Err(refusal),
             },
             Some(Ok(ToHost::Hello { version, .. })) if version != PROTOCOL_VERSION => {
                 Err((ErrorCode::Version, "The host uses another protocol version"))
             }
-            Some(Ok(ToHost::Hello { token, role, .. })) => hub.authenticate(&token, role),
+            Some(Ok(ToHost::Hello { token, role, .. })) => {
+                hub.authenticate(&token, &net.peers()).map(|device| (device, role))
+            }
             Some(_) => Err((ErrorCode::AuthFailed, "Send pair or hello first")),
         };
         match result {
-            Ok(device) => Ok(Some((sink, stream, device))),
+            Ok((device, role)) => Ok(Some((sink, stream, device, role))),
             Err((code, message)) => {
                 send(&mut sink, &error(code, message)).await?;
                 sink.close().await?;
@@ -142,14 +146,21 @@ async fn connection(
             }
         }
     };
-    let Some((mut sink, mut stream, device)) = timeout(LOGIN_TIME, login).await.context("login took too long")?? else {
+    let Some((mut sink, mut stream, device, role)) =
+        timeout(LOGIN_TIME, login).await.context("login took too long")??
+    else {
         return Ok(());
     };
     drop(slot);
 
-    let Some((id, mut events)) = hub.connect(device.clone()) else { return Ok(()) };
+    let Some((id, mut events)) = hub.connect(device.clone(), role) else { return Ok(()) };
     let connected = Connected { hub: hub.clone(), id };
-    tracing::info!(%peer, name = device.name, role = ?device.role, "connected");
+    tracing::info!(%peer, name = device.name, ?role, "connected");
+    if let (Role::Vr, Some(headset)) = (role, &device.peer) {
+        if let Err(e) = net.use_headset(headset).await {
+            tracing::warn!("SteamVR will not reach the headset: {e:#}");
+        }
+    }
 
     let (reply, mut replies) = mpsc::channel::<FromHost>(32);
     // Writing happens separately, so a slow network never delays input.

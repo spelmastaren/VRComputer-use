@@ -13,6 +13,7 @@ use vrcu_protocol::Monitor;
 
 use crate::admin;
 use crate::hub::Hub;
+use crate::net::Net;
 use crate::platform::{Display, Input, Platform, PAUSE};
 use crate::server::{self, Identity};
 use crate::store::Store;
@@ -53,7 +54,9 @@ pub async fn run(options: Options, platform: Arc<dyn Platform>) -> Result<()> {
     let (input, inputs) = mpsc::channel();
     let hub = Arc::new(Hub::new(store, input));
     let has_sunshine = options.sunshine.is_some();
-    let sunshine = Sunshine::new(options.sunshine, hub.clone())?;
+    let sunshine = Sunshine::new(options.sunshine, options.listen.ip().is_loopback(), hub.clone())?;
+    let control_port = listener.local_addr()?.port();
+    let net = Net::start(&options.data_dir, hub.clone(), identity.cert_sha256.clone(), control_port).await?;
 
     // Input and screens belong to a Windows desktop, which is set per thread.
     {
@@ -64,14 +67,14 @@ pub async fn run(options: Options, platform: Arc<dyn Platform>) -> Result<()> {
         })?;
     }
     {
-        let (hub, sunshine) = (hub.clone(), sunshine.clone());
-        thread::Builder::new().name("watch".into()).spawn(move || watch(&*platform, &hub, &sunshine))?;
+        let (hub, net, sunshine) = (hub.clone(), net.clone(), sunshine.clone());
+        thread::Builder::new().name("watch".into()).spawn(move || watch(&*platform, &hub, &net, &sunshine))?;
     }
     tokio::spawn(sunshine.clone().run());
     tracing::info!(address = %listener.local_addr()?, "ready");
     tokio::select! {
-        _ = server::serve(listener, identity, hub.clone(), sunshine.clone()) => Ok(()),
-        result = admin::serve(&options.data_dir, hub, sunshine, has_sunshine) => result,
+        _ = server::serve(listener, identity, hub.clone(), net.clone(), sunshine.clone()) => Ok(()),
+        result = admin::serve(&options.data_dir, admin::Parts { hub, net, sunshine, has_sunshine }) => result,
     }
 }
 
@@ -115,7 +118,7 @@ fn repeats(scancode: u16) -> bool {
     !matches!(scancode, 0x1D | 0x2A | 0x36 | 0x38 | 0x3A | 0x45 | 0x46 | 0xE01D | 0xE038 | 0xE05B | 0xE05C | PAUSE)
 }
 
-fn watch(platform: &dyn Platform, hub: &Hub, sunshine: &Sunshine) {
+fn watch(platform: &dyn Platform, hub: &Hub, net: &Net, sunshine: &Sunshine) {
     let mut displays = Vec::new();
     let mut checked: Option<Instant> = None;
     loop {
@@ -126,6 +129,7 @@ fn watch(platform: &dyn Platform, hub: &Hub, sunshine: &Sunshine) {
             if !current.is_empty() && current != displays {
                 match layout(hub, &current) {
                     Ok(monitors) => {
+                        net.set_monitors(&monitors);
                         hub.set_monitors(monitors);
                         sunshine.set_displays(current.clone());
                         displays = current;

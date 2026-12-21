@@ -5,6 +5,7 @@ pub mod admin;
 pub mod app;
 pub mod geometry;
 pub mod hub;
+pub mod net;
 pub mod platform;
 pub mod server;
 #[cfg(windows)]

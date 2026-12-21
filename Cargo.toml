@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["host", "shared/protocol"]
+# These are built on their own.
+exclude = ["client", "server", "shared/link", "shared/switchbot"]
 
 [workspace.package]
 edition = "2021"

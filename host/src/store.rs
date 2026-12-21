@@ -17,7 +17,12 @@ const SUNSHINE_PORT_STEP: u16 = 100;
 pub struct Device {
     pub id: String,
     pub name: String,
-    pub role: Role,
+    /// What it last connected as.
+    #[serde(default)]
+    pub role: Option<Role>,
+    /// Its permanent key, unless it was paired over a direct connection.
+    #[serde(default)]
+    pub peer: Option<String>,
     /// Only a hash is kept, so reading this file does not give access.
     token_sha256: String,
 }
@@ -26,6 +31,10 @@ pub struct Device {
 #[serde(default)]
 struct Data {
     devices: Vec<Device>,
+    /// The hash of the token that the next paired device has been promised.
+    promised_token: Option<String>,
+    /// The address of the server that helps devices find this computer.
+    pub server: Option<String>,
     /// Kept per monitor, so Moonlight pairings stay valid.
     sunshine_ports: BTreeMap<String, u16>,
     sunshine_display_ids: BTreeMap<String, String>,
@@ -94,17 +103,61 @@ impl Store {
         &self.data.devices
     }
 
+    fn add(&mut self, name: &str, role: Option<Role>, peer: Option<String>, token_sha256: String) -> Result<Device> {
+        let device = Device { id: random_hex::<8>(), name: clean_name(name), role, peer, token_sha256 };
+        let before = self.data.devices.clone();
+        // Pairing the same device again replaces it.
+        self.data.devices.retain(|d| d.peer.is_none() || d.peer != device.peer);
+        self.data.devices.push(device.clone());
+        if let Err(e) = self.save() {
+            self.data.devices = before;
+            return Err(e);
+        }
+        Ok(device)
+    }
+
     /// Returns the new device and its token, which is not stored.
     pub fn add_device(&mut self, name: &str, role: Role) -> Result<(Device, String)> {
         let token = random_hex::<32>();
-        let device =
-            Device { id: random_hex::<8>(), name: clean_name(name), role, token_sha256: sha256_hex(token.as_bytes()) };
-        self.data.devices.push(device.clone());
-        if let Err(e) = self.save() {
-            self.data.devices.pop();
-            return Err(e);
+        Ok((self.add(name, Some(role), None, sha256_hex(token.as_bytes()))?, token))
+    }
+
+    /// Makes a token that belongs to whichever device pairs next. It is
+    /// saved, since that device may not connect until much later.
+    pub fn promise_token(&mut self) -> Result<String> {
+        let token = random_hex::<32>();
+        self.data.promised_token = Some(sha256_hex(token.as_bytes()));
+        self.save()?;
+        Ok(token)
+    }
+
+    pub fn is_promised(&self, token: &str) -> bool {
+        self.data.promised_token.as_ref() == Some(&sha256_hex(token.as_bytes()))
+    }
+
+    /// Gives the promised token to a device that has paired.
+    pub fn keep_promise(&mut self, name: &str, peer: &str) -> Result<()> {
+        if let Some(token) = self.data.promised_token.take() {
+            self.add(name, None, Some(peer.into()), token)?;
         }
-        Ok((device, token))
+        Ok(())
+    }
+
+    pub fn set_role(&mut self, id: &str, role: Role) -> Result<()> {
+        match self.data.devices.iter_mut().find(|d| d.id == id && d.role != Some(role)) {
+            Some(device) => device.role = Some(role),
+            None => return Ok(()),
+        }
+        self.save()
+    }
+
+    pub fn server(&self) -> Option<&str> {
+        self.data.server.as_deref()
+    }
+
+    pub fn set_server(&mut self, address: Option<String>) -> Result<()> {
+        self.data.server = address;
+        self.save()
     }
 
     pub fn find_device(&self, token: &str) -> Option<&Device> {

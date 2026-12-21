@@ -21,9 +21,12 @@ fn main() -> eframe::Result {
 
 struct Window {
     commands: Sender<Command>,
-    answers: Receiver<Result<Report, String>>,
+    answers: Receiver<(bool, Result<Report, String>)>,
     report: Result<Report, String>,
-    pin: Option<String>,
+    /// Waiting for a new code, or for the server to be changed.
+    busy: bool,
+    setup_code: String,
+    problem: Option<String>,
     /// The device whose removal is waiting for a second click.
     removing: Option<String>,
 }
@@ -40,17 +43,27 @@ impl Window {
                 Err(RecvTimeoutError::Timeout) => Command::Status,
                 Err(RecvTimeoutError::Disconnected) => return,
             };
+            let asked = command != Command::Status;
             let answer = admin::request(&data_dirs(), command).map_err(|e| format!("{e:#}"));
-            if outbox.send(answer).is_err() {
+            if outbox.send((asked, answer)).is_err() {
                 return;
             }
             ctx.request_repaint();
         });
         let _ = commands.send(Command::Status);
-        Self { commands, answers, report: Err(String::new()), pin: None, removing: None }
+        Self {
+            commands,
+            answers,
+            report: Err(String::new()),
+            busy: false,
+            setup_code: String::new(),
+            problem: None,
+            removing: None,
+        }
     }
 
-    fn ask(&self, command: Command) {
+    fn ask(&mut self, command: Command) {
+        self.busy = true;
         let _ = self.commands.send(command);
     }
 }
@@ -66,11 +79,14 @@ const RED: Color32 = Color32::from_rgb(0xf8, 0x51, 0x49);
 
 impl eframe::App for Window {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        while let Ok(answer) = self.answers.try_recv() {
-            match &answer {
-                Ok(Report { pin: Some(pin), .. }) => self.pin = Some(pin.clone()),
-                Ok(Report { pairing: false, .. }) | Err(_) => self.pin = None,
-                Ok(_) => {}
+        while let Ok((asked, answer)) = self.answers.try_recv() {
+            if asked {
+                self.busy = false;
+                self.problem = answer.as_ref().err().cloned();
+                if self.problem.is_some() {
+                    continue;
+                }
+                self.setup_code.clear();
             }
             self.report = answer;
         }
@@ -132,11 +148,19 @@ impl Window {
             ui.horizontal(|ui| {
                 dot(ui, if device.connected { GREEN } else { Color32::GRAY });
                 let kind = match device.role {
-                    Role::Vr => "VR",
-                    Role::Client => "dator",
+                    Some(Role::Vr) => " (VR)",
+                    Some(Role::Client) => " (dator)",
+                    None => "",
                 };
-                ui.label(format!("{} ({kind})", device.name));
-                ui.weak(if device.connected { "Ansluten" } else { "Inte ansluten" });
+                ui.label(format!("{}{kind}", device.name));
+                ui.weak(match (&device.route, device.connected) {
+                    (Some(r), true) => {
+                        let way = if r.direct { "Ansluten direkt" } else { "Ansluten via servern" };
+                        r.rtt_ms.map_or_else(|| way.to_owned(), |ms| format!("{way}, {ms:.0} ms"))
+                    }
+                    (None, true) => "Ansluten".to_owned(),
+                    (_, false) => "Inte ansluten".to_owned(),
+                });
                 let asked = self.removing.as_deref() == Some(&device.id);
                 if ui.button(if asked { "Klicka igen för att ta bort" } else { "Ta bort" }).clicked() {
                     self.removing = if asked {
@@ -149,20 +173,64 @@ impl Window {
             });
         }
         ui.add_space(12.0);
-        match &self.pin {
-            Some(pin) => {
-                ui.label("Skriv in den här koden i VR-appen eller på den andra datorn:");
-                ui.label(RichText::new(pin).monospace().size(44.0));
-                ui.weak("Koden gäller i två minuter och kan användas en gång.");
-                if ui.button("Avbryt").clicked() {
-                    self.ask(Command::CancelPairing);
+        if let Some(pairing) = &report.pairing {
+            let code = &pairing.code;
+            // In groups, which are easier to read across a room.
+            let shown = match code.len() {
+                10 => format!("{} {} {}", &code[..4], &code[4..7], &code[7..]),
+                _ => code.clone(),
+            };
+            match &pairing.server {
+                Some(server) => {
+                    ui.label("Skriv in det här på den nya enheten, som kan vara på vilket nätverk som helst:");
+                    ui.label(RichText::new(shown).monospace().size(44.0));
+                    ui.label(format!("Server: {server}"));
                 }
+                None => {
+                    ui.label("Skriv in koden på den nya enheten, som måste vara på samma nätverk:");
+                    ui.label(RichText::new(shown).monospace().size(44.0));
+                    if report.server.is_some() {
+                        ui.colored_label(YELLOW, "Servern svarar inte, så koden fungerar inte från andra nätverk.");
+                        ui.weak(pairing.problem.as_deref().unwrap_or_default());
+                    }
+                }
+            }
+            ui.weak("Koden gäller i två minuter och kan användas en gång.");
+            if ui.add_enabled(!self.busy, egui::Button::new("Avbryt")).clicked() {
+                self.ask(Command::CancelPairing);
+            }
+        } else if ui.add_enabled(!self.busy, egui::Button::new("Parkoppla en ny enhet")).clicked() {
+            self.ask(Command::StartPairing);
+        }
+
+        ui.add_space(16.0);
+        ui.strong("Andra nätverk");
+        match &report.server {
+            Some(server) => {
+                ui.horizontal(|ui| {
+                    ui.label(format!("Enheter hittar datorn genom {server}."));
+                    if ui.add_enabled(!self.busy, egui::Button::new("Sluta använda")).clicked() {
+                        self.ask(Command::SetServer { code: None });
+                    }
+                });
             }
             None => {
-                if ui.button("Parkoppla en ny enhet").clicked() {
-                    self.ask(Command::StartPairing);
-                }
+                ui.label("Klistra in installationskoden från din server för att nå datorn från andra nätverk.");
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.setup_code).password(true).hint_text("Installationskod"),
+                    );
+                    let ready = !self.busy && !self.setup_code.trim().is_empty();
+                    if ui.add_enabled(ready, egui::Button::new("Använd")).clicked() {
+                        let code = Some(self.setup_code.trim().to_owned());
+                        self.ask(Command::SetServer { code });
+                    }
+                });
             }
+        }
+        if let Some(problem) = &self.problem {
+            ui.add_space(8.0);
+            ui.colored_label(RED, problem);
         }
     }
 }

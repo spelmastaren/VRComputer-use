@@ -16,6 +16,7 @@ name = "vrcu-host-ui"
 required-features = ["ui"]
 
 [dependencies]
+vrcu-link = { path = "../shared/link" }
 vrcu-protocol = { path = "../shared/protocol" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
@@ -52,3 +53,4 @@ windows-sys = { version = "0.59", features = [
 
 [dev-dependencies]
 tempfile = "3"
+vrcu-server = { path = "../server" }

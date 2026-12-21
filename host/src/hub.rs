@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 use vrcu_protocol::{ErrorCode, FromHost, Monitor, MouseButton, Pointer, Role, ToHost};
 
+use vrcu_link::Peer;
+
 use crate::geometry;
 use crate::platform::{Cursor, Input, PAUSE};
 use crate::store::{Device, Store};
@@ -30,6 +32,7 @@ struct Pin {
 
 struct Connection {
     device: Device,
+    role: Role,
     held: HashSet<Held>,
 }
 
@@ -97,13 +100,31 @@ impl Hub {
         f(&mut self.state().store)
     }
 
-    pub fn start_pairing(&self) -> (String, Duration) {
-        let mut bytes = [0; 8];
-        getrandom::fill(&mut bytes).expect("the system has no random numbers");
-        let digits = format!("{:06}", u64::from_le_bytes(bytes) % 1_000_000);
+    pub fn open_pairing(&self, digits: &str) {
         self.state().pin =
-            Some(Pin { digits: digits.clone(), expires: Instant::now() + PIN_LIFETIME, attempts_left: PIN_ATTEMPTS });
-        (digits, PIN_LIFETIME)
+            Some(Pin { digits: digits.into(), expires: Instant::now() + PIN_LIFETIME, attempts_left: PIN_ATTEMPTS });
+    }
+
+    /// A token for the device that pairs next through the link.
+    pub fn new_token(&self) -> anyhow::Result<String> {
+        self.state().store.promise_token()
+    }
+
+    /// Adds the device that has paired through the link, if there is one.
+    pub fn claim_paired(&self, peers: &[Peer]) {
+        let mut state = self.state();
+        let known = |id: &str| state.store.devices().iter().any(|d| d.peer.as_deref() == Some(id));
+        // The newest is last.
+        if let Some(peer) = peers.iter().rfind(|p| !known(&p.id.to_string())) {
+            Self::keep_promise(&mut state, peer);
+        }
+    }
+
+    fn keep_promise(state: &mut State, peer: &Peer) {
+        match state.store.keep_promise(&peer.name, &peer.id.to_string()) {
+            Ok(()) => state.pin = None,
+            Err(e) => tracing::error!("saving the paired device: {e:#}"),
+        }
     }
 
     pub fn cancel_pairing(&self) {
@@ -136,12 +157,16 @@ impl Hub {
         })
     }
 
-    pub fn authenticate(&self, token: &str, role: Role) -> Result<Device, Refusal> {
-        let state = self.state();
-        match state.store.find_device(token) {
-            Some(device) if device.role == role => Ok(device.clone()),
-            _ => Err((ErrorCode::AuthFailed, "This device is not paired with the host")),
+    pub fn authenticate(&self, token: &str, peers: &[Peer]) -> Result<Device, Refusal> {
+        self.claim_paired(peers);
+        let mut state = self.state();
+        // Only a device that has just paired knows a promised token. It was
+        // not claimed above if it had been paired before, but it is the newest.
+        if let Some(peer) = peers.last().filter(|_| state.store.is_promised(token)) {
+            Self::keep_promise(&mut state, peer);
         }
+        let device = state.store.find_device(token).cloned();
+        device.ok_or((ErrorCode::AuthFailed, "This device is not paired with the host"))
     }
 
     pub fn remove_device(&self, id: &str) -> anyhow::Result<()> {
@@ -151,14 +176,17 @@ impl Hub {
     }
 
     /// Returns None if the device was removed since it was authenticated.
-    pub fn connect(&self, device: Device) -> Option<(u64, broadcast::Receiver<Event>)> {
+    pub fn connect(&self, device: Device, role: Role) -> Option<(u64, broadcast::Receiver<Event>)> {
         let mut state = self.state();
         if !state.store.devices().iter().any(|d| d.id == device.id) {
             return None;
         }
+        if let Err(e) = state.store.set_role(&device.id, role) {
+            tracing::warn!("saving what a device connected as: {e:#}");
+        }
         let id = state.next_connection;
         state.next_connection += 1;
-        state.connections.insert(id, Connection { device, held: HashSet::new() });
+        state.connections.insert(id, Connection { device, role, held: HashSet::new() });
         let events = self.events.subscribe();
         self.update_owner(&mut state);
         Some((id, events))
@@ -180,13 +208,13 @@ impl Hub {
 
     /// A connected client computer takes over from the headset.
     fn update_owner(&self, state: &mut State) {
-        let client = state.connections.values().any(|c| c.device.role == Role::Client);
+        let client = state.connections.values().any(|c| c.role == Role::Client);
         let owner = if client { Role::Client } else { Role::Vr };
         if owner == state.owner {
             return;
         }
         state.owner = owner;
-        for connection in state.connections.values_mut().filter(|c| c.device.role != owner) {
+        for connection in state.connections.values_mut().filter(|c| c.role != owner) {
             self.release(connection);
         }
         self.send(FromHost::InputOwner { role: owner });
@@ -233,7 +261,7 @@ impl Hub {
         let mut state = self.state();
         let state = &mut *state;
         let Some(connection) = state.connections.get_mut(&connection) else { return };
-        if connection.device.role != state.owner {
+        if connection.role != state.owner {
             return;
         }
         let mut hold = |held: Held, down: bool| {
@@ -274,10 +302,10 @@ mod tests {
     }
 
     fn join(hub: &Hub, role: Role) -> (Device, u64) {
-        let (pin, _) = hub.start_pairing();
-        let (device, token) = hub.pair(&pin, "test", role).unwrap();
-        assert_eq!(hub.authenticate(&token, role).unwrap().id, device.id);
-        (device.clone(), hub.connect(device).unwrap().0)
+        hub.open_pairing("123456");
+        let (device, token) = hub.pair("123456", "test", role).unwrap();
+        assert_eq!(hub.authenticate(&token, &[]).unwrap().id, device.id);
+        (device.clone(), hub.connect(device, role).unwrap().0)
     }
 
     const KEY_W: ToHost = ToHost::Key { scancode: 0x11, down: true };
@@ -289,27 +317,53 @@ mod tests {
         let code = |r: Result<_, Refusal>| r.map(|_: (Device, String)| ()).unwrap_err().0;
         assert_eq!(code(hub.pair("000000", "x", Role::Vr)), ErrorCode::PinExpired);
 
-        let (pin, _) = hub.start_pairing();
-        assert!(hub.pair(&pin, "x", Role::Vr).is_ok());
-        assert_eq!(code(hub.pair(&pin, "x", Role::Vr)), ErrorCode::PinExpired);
+        let pin = "246810";
+        hub.open_pairing(pin);
+        assert!(hub.pair(pin, "x", Role::Vr).is_ok());
+        assert_eq!(code(hub.pair(pin, "x", Role::Vr)), ErrorCode::PinExpired);
 
-        let (pin, _) = hub.start_pairing();
+        let pin = "246810";
+        hub.open_pairing(pin);
         for _ in 0..5 {
             assert_eq!(code(hub.pair("wrong", "x", Role::Vr)), ErrorCode::BadPin);
         }
-        assert_eq!(code(hub.pair(&pin, "x", Role::Vr)), ErrorCode::TooManyAttempts);
+        assert_eq!(code(hub.pair(pin, "x", Role::Vr)), ErrorCode::TooManyAttempts);
 
-        let (pin, _) = hub.start_pairing();
+        let pin = "246810";
+        hub.open_pairing(pin);
         hub.state().pin.as_mut().unwrap().expires = Instant::now();
-        assert_eq!(code(hub.pair(&pin, "x", Role::Vr)), ErrorCode::PinExpired);
+        assert_eq!(code(hub.pair(pin, "x", Role::Vr)), ErrorCode::PinExpired);
     }
 
     #[test]
-    fn a_token_only_works_for_the_role_it_was_paired_as() {
+    fn a_device_that_paired_through_the_link_gets_the_promised_token() {
         let (_dir, hub, _) = hub();
-        let (pin, _) = hub.start_pairing();
-        let (_, token) = hub.pair(&pin, "x", Role::Vr).unwrap();
-        assert!(hub.authenticate(&token, Role::Client).is_err());
+        let peer = |name: &str| Peer {
+            id: vrcu_link::iroh::SecretKey::generate().public(),
+            name: name.into(),
+            dial: false,
+            last_addrs: vec![],
+        };
+        let quest = peer("Quest");
+        let token = hub.new_token().unwrap();
+        assert!(hub.authenticate(&token, &[]).is_err(), "nobody has paired");
+        let first = hub.authenticate(&token, std::slice::from_ref(&quest)).unwrap();
+
+        // Another device pairs but does not connect before a third one does.
+        let (laptop, phone) = (peer("Laptop"), peer("Phone"));
+        let laptop_token = hub.new_token().unwrap();
+        hub.claim_paired(&[quest.clone(), laptop.clone()]);
+        let phone_token = hub.new_token().unwrap();
+        let all = [quest.clone(), laptop.clone(), phone.clone()];
+        assert_eq!(hub.authenticate(&phone_token, &all).unwrap().name, "Phone");
+        assert_eq!(hub.authenticate(&laptop_token, &all).unwrap().name, "Laptop");
+
+        // Pairing the first one again replaces it, and its old token.
+        let again = hub.new_token().unwrap();
+        let device = hub.authenticate(&again, &[laptop, phone, quest]).unwrap();
+        assert_eq!((device.name.as_str(), &device.peer), ("Quest", &first.peer));
+        assert!(hub.authenticate(&token, &all).is_err());
+        assert_eq!(hub.with_store(|s| s.devices().len()), 3);
     }
 
     #[test]
@@ -338,7 +392,7 @@ mod tests {
         let (device, id) = join(&hub, Role::Vr);
         hub.disconnect(id);
         hub.remove_device(&device.id).unwrap();
-        assert!(hub.connect(device).is_none());
+        assert!(hub.connect(device, Role::Vr).is_none());
     }
 
     #[test]

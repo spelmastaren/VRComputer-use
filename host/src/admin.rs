@@ -16,8 +16,13 @@ use tokio::net::TcpListener;
 use vrcu_protocol::{Monitor, Role};
 
 use crate::hub::Hub;
+use crate::net::{Net, Route};
 use crate::store::{random_hex, write_atomic};
 use crate::sunshine::{Status as SunshineStatus, Sunshine};
+
+const MAX_REQUEST: u64 = 64 * 1024;
+/// Opening pairing includes asking our server.
+const ANSWER_TIME: Duration = Duration::from_secs(20);
 
 #[derive(Serialize, Deserialize)]
 struct Access {
@@ -31,7 +36,13 @@ pub enum Command {
     Status,
     StartPairing,
     CancelPairing,
-    RemoveDevice { id: String },
+    RemoveDevice {
+        id: String,
+    },
+    /// With the setup code from our server, or none to stop using it.
+    SetServer {
+        code: Option<String>,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -45,10 +56,19 @@ struct Request {
 pub struct Report {
     pub monitors: Vec<MonitorReport>,
     pub devices: Vec<DeviceReport>,
-    pub pairing: bool,
-    /// Set in the answer to `StartPairing`.
-    pub pin: Option<String>,
+    pub pairing: Option<Pairing>,
+    /// The address of the server that helps devices find this computer.
+    pub server: Option<String>,
     pub sunshine_installed: bool,
+}
+
+/// What to type on the new device.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Pairing {
+    pub code: String,
+    /// None when the code only works on this network.
+    pub server: Option<String>,
+    pub problem: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -61,8 +81,10 @@ pub struct MonitorReport {
 pub struct DeviceReport {
     pub id: String,
     pub name: String,
-    pub role: Role,
+    /// None until it has connected once.
+    pub role: Option<Role>,
     pub connected: bool,
+    pub route: Option<Route>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -77,7 +99,15 @@ pub fn access_file(data_dir: &Path) -> PathBuf {
     data_dir.join("ui").join("access.json")
 }
 
-pub async fn serve(data_dir: &Path, hub: Arc<Hub>, sunshine: Arc<Sunshine>, has_sunshine: bool) -> Result<()> {
+#[derive(Clone)]
+pub struct Parts {
+    pub hub: Arc<Hub>,
+    pub net: Arc<Net>,
+    pub sunshine: Arc<Sunshine>,
+    pub has_sunshine: bool,
+}
+
+pub async fn serve(data_dir: &Path, parts: Parts) -> Result<()> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let access = Access { port: listener.local_addr()?.port(), secret: random_hex::<32>() };
     let file = access_file(data_dir);
@@ -86,53 +116,78 @@ pub async fn serve(data_dir: &Path, hub: Arc<Hub>, sunshine: Arc<Sunshine>, has_
     let secret: Arc<str> = access.secret.into();
     loop {
         let Ok((stream, _)) = listener.accept().await else { continue };
-        let (hub, sunshine, secret) = (hub.clone(), sunshine.clone(), secret.clone());
-        tokio::spawn(tokio::time::timeout(Duration::from_secs(5), async move {
+        let (parts, secret) = (parts.clone(), secret.clone());
+        tokio::spawn(async move {
             let (read, mut write) = stream.into_split();
             let mut line = String::new();
-            tokio::io::BufReader::new(read.take(4096)).read_line(&mut line).await?;
+            let mut read = tokio::io::BufReader::new(read.take(MAX_REQUEST));
+            tokio::time::timeout(Duration::from_secs(5), read.read_line(&mut line)).await??;
             let Ok(request) = serde_json::from_str::<Request>(&line) else { return Ok(()) };
             if request.secret != *secret {
                 return Ok(());
             }
-            let answer = match perform(request.command, &hub, &sunshine, has_sunshine) {
-                Ok(report) => Answer::Ok(report),
+            let answer = match parts.perform(request.command).await {
+                Ok(()) => Answer::Ok(parts.report()),
                 Err(e) => Answer::Error(format!("{e:#}")),
             };
             write.write_all(format!("{}\n", serde_json::to_string(&answer)?).as_bytes()).await?;
             anyhow::Ok(())
-        }));
+        });
     }
 }
 
-fn perform(command: Command, hub: &Hub, sunshine: &Sunshine, sunshine_installed: bool) -> Result<Report> {
-    let mut pin = None;
-    match command {
-        Command::Status => {}
-        Command::StartPairing => pin = Some(hub.start_pairing().0),
-        Command::CancelPairing => hub.cancel_pairing(),
-        Command::RemoveDevice { id } => hub.remove_device(&id)?,
+impl Parts {
+    async fn perform(&self, command: Command) -> Result<()> {
+        match command {
+            Command::Status => {}
+            Command::StartPairing => drop(self.net.open_pairing().await?),
+            Command::CancelPairing => self.net.close_pairing().await,
+            Command::RemoveDevice { id } => {
+                let peer =
+                    self.hub.with_store(|s| s.devices().iter().find(|d| d.id == id).and_then(|d| d.peer.clone()));
+                if let Some(peer) = peer {
+                    self.net.remove(&peer)?;
+                }
+                self.hub.remove_device(&id)?;
+            }
+            Command::SetServer { code } => {
+                let address = self.net.set_server(code.as_deref()).await?;
+                self.hub.with_store(|s| s.set_server(address))?;
+            }
+        }
+        Ok(())
     }
-    let connected = hub.connected_devices();
-    let video = sunshine.status();
-    let devices = hub.with_store(|s| s.devices().to_vec());
-    Ok(Report {
-        monitors: hub
-            .monitors()
-            .into_iter()
-            .map(|monitor| MonitorReport {
-                video: video.get(&monitor.id).cloned().unwrap_or(SunshineStatus::Starting),
-                monitor,
-            })
-            .collect(),
-        devices: devices
-            .into_iter()
-            .map(|d| DeviceReport { connected: connected.contains(&d.id), id: d.id, name: d.name, role: d.role })
-            .collect(),
-        pairing: hub.is_pairing(),
-        pin,
-        sunshine_installed,
-    })
+
+    fn report(&self) -> Report {
+        let pairing = self.net.code().map(|c| Pairing { code: c.code, server: c.server, problem: c.problem });
+        let connected = self.hub.connected_devices();
+        let video = self.sunshine.status();
+        let (devices, server) = self.hub.with_store(|s| (s.devices().to_vec(), s.server().map(String::from)));
+        Report {
+            monitors: self
+                .hub
+                .monitors()
+                .into_iter()
+                .map(|monitor| MonitorReport {
+                    video: video.get(&monitor.id).cloned().unwrap_or(SunshineStatus::Starting),
+                    monitor,
+                })
+                .collect(),
+            devices: devices
+                .into_iter()
+                .map(|d| DeviceReport {
+                    connected: connected.contains(&d.id),
+                    route: d.peer.as_deref().and_then(|peer| self.net.route(peer)),
+                    id: d.id,
+                    name: d.name,
+                    role: d.role,
+                })
+                .collect(),
+            pairing,
+            server,
+            sunshine_installed: self.has_sunshine,
+        }
+    }
 }
 
 /// Asks the running host to do something.
@@ -152,7 +207,7 @@ fn ask(access: &[u8], command: &Command) -> Result<Result<Report>> {
     let access: Access = serde_json::from_slice(access)?;
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, access.port));
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(1))?;
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_read_timeout(Some(ANSWER_TIME))?;
     let request = Request { secret: access.secret, command: command.clone() };
     stream.write_all(format!("{}\n", serde_json::to_string(&request)?).as_bytes())?;
     let mut line = String::new();
