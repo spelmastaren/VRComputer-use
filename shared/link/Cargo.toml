@@ -20,19 +20,15 @@ bytes = "1"
 futures-lite = "2"
 hmac = "0.12"
 iroh = "1.7"
-iroh-relay = { version = "1.7", default-features = false }
 iroh-mdns-address-lookup = "0.6"
 jni = { version = "0.21", optional = true }
 rand = "0.9"
-rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
-rustls-pki-types = { version = "1", features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 socket2 = "0.6"
 spake2 = "0.4"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "io-std", "sync", "time", "macros"] }
-tokio-rustls = { version = "0.26", default-features = false }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 

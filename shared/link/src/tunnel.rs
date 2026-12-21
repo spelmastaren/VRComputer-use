@@ -1,8 +1,9 @@
 //! Carries local TCP and UDP ports over one peer-to-peer connection.
 //!
 //! The two ends keep their sockets on 127.0.0.1, so a program such as Moonlight never sees that
-//! the network underneath changed. TCP becomes one QUIC stream per connection. UDP becomes QUIC
-//! datagrams: a late video packet is dropped, never resent, just as on a normal network.
+//! the network underneath changed. TCP connections continue over a new connection, see
+//! `stream.rs`. UDP becomes QUIC datagrams: a late video packet is dropped, never resent, just as
+//! on a normal network.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -16,12 +17,13 @@ use bytes::{BufMut, Bytes, BytesMut};
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use serde::{Deserialize, Serialize};
 use tokio::{
-    io::AsyncWriteExt,
     net::{TcpListener, TcpStream, UdpSocket},
     sync::watch,
     task::JoinSet,
 };
 use tracing::debug;
+
+use crate::stream::Pipe;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -63,6 +65,13 @@ pub type Exposed = Arc<Mutex<HashSet<(Proto, u16)>>>;
 const HEADER: usize = 11;
 const TO_EXPOSED: u8 = 0;
 const TO_FORWARD: u8 = 1;
+/// Sent all the time, so that both sides notice quickly when the path is gone.
+const HEARTBEAT: &[u8] = b"hb";
+const HEARTBEAT_EVERY: Duration = Duration::from_millis(200);
+/// How long a TCP connection waits for the devices to find each other again.
+pub const RESUME_WITHIN: Duration = Duration::from_secs(60);
+const ACCEPTED: u8 = 0;
+const REFUSED: u8 = 1;
 const FLOW_IDLE: Duration = Duration::from_secs(120);
 const MAX_FLOWS: usize = 256;
 const SOCKET_BUFFER: usize = 4 * 1024 * 1024;
@@ -154,6 +163,18 @@ pub struct Tunnel {
     targets: Mutex<HashMap<FlowId, (Arc<UdpSocket>, Instant)>>,
     next_msg: std::sync::atomic::AtomicU16,
     next_flow: std::sync::atomic::AtomicU32,
+    /// TCP connections that the other device opened to a program here.
+    pipes: Mutex<HashMap<u64, Arc<Served>>>,
+    last_heard: Mutex<Instant>,
+}
+
+struct Served {
+    pipe: Arc<Pipe>,
+    port: u16,
+    /// Raised by each new carrier. The previous one then stops and gives up its turn.
+    generation: watch::Sender<u64>,
+    turn: tokio::sync::Mutex<()>,
+    lost: Mutex<Option<Instant>>,
 }
 
 impl Tunnel {
@@ -166,11 +187,18 @@ impl Tunnel {
             next_msg: Default::default(),
             // A restarted app must not reuse the flow numbers of its previous run.
             next_flow: rand::random::<u32>().into(),
+            pipes: Default::default(),
+            last_heard: Mutex::new(Instant::now()),
         })
     }
 
     pub fn connection(&self) -> Option<Connection> {
         self.conn.borrow().clone().filter(|c| c.close_reason().is_none())
+    }
+
+    /// Time since anything arrived from the other device.
+    pub fn silence(&self) -> Duration {
+        self.last_heard.lock().unwrap().elapsed()
     }
 
     pub fn watch(&self) -> watch::Receiver<Option<Connection>> {
@@ -186,12 +214,20 @@ impl Tunnel {
         if let Some(old) = self.conn.send_replace(Some(conn.clone())) {
             old.close(1u32.into(), b"replaced");
         }
+        *self.last_heard.lock().unwrap() = Instant::now();
         let mut streams = JoinSet::new();
         let mut joiner = Joiner::default();
+        let mut heartbeat = tokio::time::interval(HEARTBEAT_EVERY);
+        heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
+                _ = heartbeat.tick() => {
+                    conn.send_datagram(Bytes::from_static(HEARTBEAT)).ok();
+                    self.drop_lost_pipes();
+                }
                 datagram = conn.read_datagram() => match datagram {
                     Ok(data) => {
+                        *self.last_heard.lock().unwrap() = Instant::now();
                         if let Some((id, payload)) = decode(data).and_then(|p| joiner.add(p)) {
                             self.deliver(id, &payload).await;
                         }
@@ -221,21 +257,111 @@ impl Tunnel {
         });
     }
 
-    async fn serve_stream(&self, mut tx: SendStream, mut rx: RecvStream) -> Result<()> {
-        let mut port = [0; 2];
-        tokio::time::timeout(Duration::from_secs(5), rx.read_exact(&mut port)).await??;
-        let port = u16::from_be_bytes(port);
-        let target = async {
-            ensure!(self.allowed(Proto::Tcp, port), "port {port} is not exposed");
-            Ok(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await?)
-        };
-        match target.await {
-            Ok(tcp) => pump(tcp, tx, rx).await,
-            Err(e) => {
-                tx.reset(1u32.into()).ok();
-                rx.stop(1u32.into()).ok();
-                Err(e)
+    /// Ends connections that nobody came back for, and those to a port that was closed.
+    fn drop_lost_pipes(&self) {
+        self.pipes.lock().unwrap().retain(|_, served| {
+            let lost = served.lost.lock().unwrap().is_some_and(|since| since.elapsed() > RESUME_WITHIN);
+            let keep = !lost && self.allowed(Proto::Tcp, served.port);
+            if !keep {
+                served.pipe.close();
             }
+            keep
+        });
+    }
+
+    async fn serve_stream(&self, mut tx: SendStream, mut rx: RecvStream) -> Result<()> {
+        let mut head = [0; 18];
+        tokio::time::timeout(Duration::from_secs(5), rx.read_exact(&mut head)).await??;
+        let port = u16::from_be_bytes([head[0], head[1]]);
+        let id = u64::from_be_bytes(head[2..10].try_into().expect("8 bytes"));
+        let peer_received = u64::from_be_bytes(head[10..].try_into().expect("8 bytes"));
+
+        let known = self.pipes.lock().unwrap().get(&id).cloned();
+        let served = async {
+            ensure!(self.allowed(Proto::Tcp, port), "port {port} is not exposed");
+            if let Some(served) = known {
+                return Ok(served);
+            }
+            ensure!(peer_received == 0, "that connection is gone");
+            let tcp = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await?;
+            let served = Arc::new(Served {
+                pipe: Pipe::new(tcp),
+                port,
+                generation: watch::Sender::new(0),
+                turn: Default::default(),
+                lost: Default::default(),
+            });
+            self.pipes.lock().unwrap().insert(id, served.clone());
+            Ok(served)
+        };
+        let served = match served.await {
+            Ok(served) => served,
+            Err(e) => {
+                tx.write_all(&answer(REFUSED, 0)).await?;
+                tx.finish()?;
+                tx.stopped().await.ok();
+                return Err(e);
+            }
+        };
+        served.generation.send_modify(|g| *g += 1);
+        let mut newer = served.generation.subscribe();
+        let _turn = served.turn.lock().await;
+        *served.lost.lock().unwrap() = None;
+        let carry = async {
+            tx.write_all(&answer(ACCEPTED, served.pipe.received())).await?;
+            served.pipe.carry(&mut tx, &mut rx, peer_received).await
+        };
+        tokio::select! {
+            result = carry => {
+                match result {
+                    Ok(()) => drop(self.pipes.lock().unwrap().remove(&id)),
+                    Err(_) => *served.lost.lock().unwrap() = Some(Instant::now()),
+                }
+                result
+            }
+            _ = newer.changed() => Ok(()),
+        }
+    }
+
+    /// Carries one local connection to `port` on the other device, over as many connections
+    /// between the devices as it takes.
+    async fn carry_local(self: Arc<Self>, tcp: TcpStream, port: u16) -> Result<()> {
+        let pipe = Pipe::new(tcp);
+        let id: u64 = rand::random();
+        let mut conns = self.conn.subscribe();
+        let mut accepted = false;
+        loop {
+            // A program that has not got through yet should soon know that it cannot.
+            let patience = if accepted { RESUME_WITHIN } else { Duration::from_secs(5) };
+            let wait = conns.wait_for(|c| c.as_ref().is_some_and(|c| c.close_reason().is_none()));
+            let conn = match tokio::time::timeout(patience, wait).await {
+                Ok(Ok(conn)) => conn.clone().expect("checked above"),
+                _ => {
+                    pipe.close();
+                    return Ok(());
+                }
+            };
+            let attempt = async {
+                let (mut tx, mut rx) = conn.open_bi().await?;
+                let mut head = [0; 18];
+                head[..2].copy_from_slice(&port.to_be_bytes());
+                head[2..10].copy_from_slice(&id.to_be_bytes());
+                head[10..].copy_from_slice(&pipe.received().to_be_bytes());
+                tx.write_all(&head).await?;
+                let mut answer = [0; 9];
+                rx.read_exact(&mut answer).await?;
+                if answer[0] != ACCEPTED {
+                    return Ok(());
+                }
+                accepted = true;
+                let peer_received = u64::from_be_bytes(answer[1..].try_into().expect("8 bytes"));
+                pipe.carry(&mut tx, &mut rx, peer_received).await
+            };
+            match attempt.await {
+                Ok(()) => return Ok(()),
+                Err(e) => debug!("connection to port {port} pauses: {e:#}"),
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
 
@@ -341,12 +467,9 @@ impl Tunnel {
                                     continue;
                                 };
                                 // Without a connection the program sees a closed socket at once.
-                                let Some(conn) = this.connection() else { continue };
-                                streams.spawn(async move {
-                                    let (mut tx, rx) = conn.open_bi().await?;
-                                    tx.write_all(&f.port.to_be_bytes()).await?;
-                                    pump(tcp, tx, rx).await
-                                });
+                                if this.connection().is_some() {
+                                    streams.spawn(this.clone().carry_local(tcp, f.port));
+                                }
                             }
                             Some(_) = streams.join_next() => {}
                         }
@@ -404,21 +527,10 @@ fn bind_udp(addr: SocketAddr) -> Result<UdpSocket> {
     Ok(UdpSocket::from_std(socket.into())?)
 }
 
-async fn pump(tcp: TcpStream, mut tx: SendStream, mut rx: RecvStream) -> Result<()> {
-    tcp.set_nodelay(true).ok();
-    let (mut from_app, mut to_app) = tcp.into_split();
-    let out = async {
-        tokio::io::copy(&mut from_app, &mut tx).await?;
-        tx.finish().ok();
-        anyhow::Ok(())
-    };
-    let back = async {
-        tokio::io::copy(&mut rx, &mut to_app).await?;
-        to_app.shutdown().await?;
-        anyhow::Ok(())
-    };
-    tokio::try_join!(out, back)?;
-    Ok(())
+fn answer(status: u8, received: u64) -> [u8; 9] {
+    let mut out = [status; 9];
+    out[1..].copy_from_slice(&received.to_be_bytes());
+    out
 }
 
 #[cfg(test)]
