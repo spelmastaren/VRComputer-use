@@ -197,6 +197,7 @@ class Backend:
             "XDG_CONFIG_HOME": str(self.user_data / "config"),
             "XDG_DATA_HOME": str(self.user_data / "data"),
             "XDG_STATE_HOME": str(self.user_data / "state"),
+            "VRCU_SECRET_STORE": "file",
         }
 
     def check_host(self) -> Host:
@@ -232,11 +233,12 @@ class Backend:
                 return
             time.sleep(1)
 
-    def press_power(self) -> PressResult:
+    def press_power(self, assume_off: bool = False) -> PressResult:
         self._wait_for_clock()
         try:
             done = subprocess.run(
-                ["vrcu-power", "press"], env=self._environment(), stdin=subprocess.DEVNULL,
+                ["vrcu-power", "press", *(["--assume-off"] if assume_off else [])],
+                env=self._environment(), stdin=subprocess.DEVNULL,
                 capture_output=True, text=True, timeout=30, check=False,
             )
         except subprocess.TimeoutExpired:

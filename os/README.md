@@ -6,7 +6,8 @@ Ett USB-minne som startar en dator direkt in i anslutningen till värddatorn:
 2. **Nätverk.** Välj wifi. Hoppas över om en kabel eller ett sparat nätverk redan fungerar.
 3. **Läge.** Tillsammans med VR, eller direktanslutning.
 4. **Datorn.** Systemet kollar om värddatorn är på. Är den av visas *Starta datorn*, som trycker en
-   gång med SwitchBot och sedan väntar i upp till tre minuter.
+   gång med SwitchBot och sedan väntar i upp till tre minuter. Går det inte att avgöra, vilket är
+   vanligt på ett annat nätverk, måste du först bekräfta att datorn är av.
 5. **Anslut.** Klientappen öppnas. När du kopplar från kommer du tillbaka till lägesvalet.
 
 Datorns egen hårddisk används aldrig.

@@ -55,6 +55,7 @@ def window(app, backend):
 
 ui.Window = window
 special = [
+    ("confirm_off", lambda w: w._show_confirm_off()),
     ("forgotten", lambda w: w._show_forgotten()),
     ("wifi_password", lambda w: w._show_wifi_password(NETWORKS[0])),
     ("login_error", lambda w: (w._show_login(), w.show_error("Fel lösenord."))),

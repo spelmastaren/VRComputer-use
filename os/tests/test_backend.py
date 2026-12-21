@@ -51,6 +51,9 @@ def test_press_exit_codes(commands, tmp_path, monkeypatch, code, outcome):
     commands[1].update(code=code, stderr="varning\nskäl\n")
     result = Backend(tmp_path).press_power()
     assert (result.outcome, result.message) == (outcome, "skäl")
+    assert commands[0][-1][0] == ["vrcu-power", "press"]
+    Backend(tmp_path).press_power(assume_off=True)
+    assert commands[0][-1][0] == ["vrcu-power", "press", "--assume-off"]
 
 
 def test_secrets_never_become_arguments(commands, tmp_path):

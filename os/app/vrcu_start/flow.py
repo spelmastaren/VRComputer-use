@@ -84,8 +84,11 @@ class Flow:
             Host.NOT_PAIRED: Screen.PAIR,
         }.get(self.backend.check_host(), Screen.HOST_UNKNOWN)
 
-    def start_host(self) -> Screen:
+    def start_host(self, assume_off: bool = False) -> Screen:
         """Press the Bot once. Only ever called from a button the user chose.
+
+        assume_off means the user has confirmed that the PC is off. It is needed when
+        the check cannot tell, which is normal when the host is on another network.
 
         The host is checked again first: it may have come up while the user was
         reading, and a press on a running PC can shut it down.
@@ -94,9 +97,10 @@ class Flow:
         screen = self.check()
         if attempt != self.attempt:
             return Screen.MODE
-        if screen is not Screen.HOST_OFF:
+        unsure = screen is Screen.HOST_UNKNOWN
+        if screen is not Screen.HOST_OFF and not (unsure and assume_off):
             return screen
-        result = self.backend.press_power()
+        result = self.backend.press_power(assume_off=unsure)
         if result.outcome is Press.NOT_CONFIGURED:
             return Screen.SWITCHBOT_SETUP
         if result.outcome is Press.NOT_PAIRED:
@@ -105,6 +109,10 @@ class Flow:
             self.error = result.message
             return Screen.FAILED
         # REFUSED means the PC answers or was started moments ago: just wait.
+        # Unless the check has become unsure since, which only the user can settle.
+        if result.outcome is Press.REFUSED and not assume_off:
+            if self.check() is Screen.HOST_UNKNOWN:
+                return Screen.HOST_UNKNOWN
         return self.wait_for_host(attempt)
 
     def wait_for_host(self, attempt: int | None = None) -> Screen:

@@ -34,8 +34,9 @@ class Fake:
         self.on_check()
         return self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
 
-    def press_power(self):
+    def press_power(self, assume_off=False):
         self.presses += 1
+        self.assumed = assume_off
         return PressResult(self.press, "fel")
 
     def run_client(self, mode):
@@ -89,6 +90,26 @@ def test_start_presses_once_and_connects_when_the_host_is_up():
     backend = Fake(Host.OFF, Host.OFF, Host.UNKNOWN, Host.ON_WITHOUT_APP, Host.ANSWERS)
     assert flow_for(backend).start_host() is Screen.CONNECTING
     assert backend.presses == 1
+
+
+def test_unsure_host_is_pressed_only_after_the_user_confirms():
+    backend = Fake(Host.UNKNOWN, Host.UNKNOWN, Host.ANSWERS)
+    assert flow_for(backend).start_host() is Screen.HOST_UNKNOWN
+    assert backend.presses == 0
+    assert flow_for(backend).start_host(assume_off=True) is Screen.CONNECTING
+    assert (backend.presses, backend.assumed) == (1, True)
+
+
+@pytest.mark.parametrize("answer", [Host.ANSWERS, Host.ON_WITHOUT_APP, Host.NOT_PAIRED])
+def test_confirming_never_presses_a_host_that_is_on(answer):
+    backend = Fake(answer)
+    flow_for(backend).start_host(assume_off=True)
+    assert backend.presses == 0
+
+
+def test_a_press_refused_because_nobody_can_tell_asks_the_user():
+    backend = Fake(Host.OFF, Host.UNKNOWN, press=Press.REFUSED)
+    assert flow_for(backend).start_host() is Screen.HOST_UNKNOWN
 
 
 def test_start_gives_up_after_the_limit_with_one_press():

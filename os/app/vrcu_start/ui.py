@@ -365,10 +365,21 @@ class Window(Gtk.ApplicationWindow):
     def _show_host_unknown(self) -> None:
         self._host_page(
             Screen.HOST_UNKNOWN, "Det går inte att avgöra om datorn är på",
-            "Kontrollera att den här datorn har internet. Startknappen är spärrad tills datorn "
-            "säkert är avstängd.",
+            "Den svarar inte. Det är vanligt när den är avstängd och du är på ett annat nätverk, men "
+            "det kan också bero på internetanslutningen.",
             button("Kolla igen", self._show_checking, "primary"),
+            button("Starta datorn", self._show_confirm_off),
             button("Byt nätverk", self._show_network))
+
+    def _show_confirm_off(self) -> None:
+        self._host_page(
+            Screen.HOST_UNKNOWN, "Är datorn säkert avstängd?",
+            "Är den på kan ett tryck på startknappen stänga av den, och då kan osparat arbete gå "
+            "förlorat.",
+            button("Kolla igen", self._show_checking),
+            button("Ja, den är av. Starta den",
+                   lambda: self._show_waiting(lambda: self.flow.start_host(assume_off=True)),
+                   "primary"))
 
     def _show_host_silent(self) -> None:
         self._host_page(
