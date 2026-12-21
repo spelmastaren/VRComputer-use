@@ -24,7 +24,7 @@ SLOW = 1 if KVM else 8
 PASSWORD = "testlosen1"
 FIRMWARE = [("/usr/share/OVMF/OVMF_CODE_4M.fd", "/usr/share/OVMF/OVMF_VARS_4M.fd"),
             ("/usr/share/edk2/x64/OVMF_CODE.4m.fd", "/usr/share/edk2/x64/OVMF_VARS.4m.fd")]
-KERNEL_EXTRA = "console=tty0 console=ttyS0,115200 systemd.debug_shell=ttyS0"
+KERNEL_EXTRA = "console=tty0 console=ttyS0 systemd.debug_shell=ttyS0"
 
 
 def connect(path):
