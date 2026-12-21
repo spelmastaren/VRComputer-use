@@ -3,6 +3,7 @@ name = "vrcu-host"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Host app: streams every monitor through Sunshine and takes mouse and keyboard input"
 default-run = "vrcu-host"
 
