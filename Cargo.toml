@@ -1,0 +1,12 @@
+[workspace]
+resolver = "2"
+members = ["host", "shared/protocol"]
+
+[workspace.package]
+edition = "2021"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/spelmastaren/VRComputer-use"
+
+[profile.release]
+lto = "thin"
+strip = true

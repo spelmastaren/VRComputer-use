@@ -1,0 +1,53 @@
+[package]
+name = "vrcu-host"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Host app: streams every monitor through Sunshine and takes mouse and keyboard input"
+default-run = "vrcu-host"
+
+[features]
+default = ["ui"]
+ui = ["dep:eframe"]
+
+[[bin]]
+name = "vrcu-host-ui"
+required-features = ["ui"]
+
+[dependencies]
+vrcu-protocol = { path = "../shared/protocol" }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+eframe = { version = "0.31", optional = true, default-features = false, features = ["default_fonts", "glow", "x11"] }
+futures-util = "0.3"
+getrandom = "0.3"
+rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-tungstenite = "0.26"
+tracing = "0.1"
+tracing-subscriber = "0.3"
+
+[target.'cfg(windows)'.dependencies]
+windows-service = "0.7"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_Environment",
+    "Win32_System_JobObjects",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+tempfile = "3"

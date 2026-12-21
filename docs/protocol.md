@@ -1,4 +1,6 @@
-# Shared protocol and interface, v0 (draft)
+# Shared protocol and interface, v0.1 (draft)
+
+Changes in v0.1 (client thread): `sunshine_pair`/`sunshine_paired`, wheel units, certificate format, error codes, exit codes for the power check.
 
 Every part builds against this file. It is a design, not tested yet. If a part needs a change, edit this file, bump the version, and tell the other affected threads.
 
@@ -26,19 +28,24 @@ Change only your own folders. One branch and one pull request per part. The whol
 ## Control channel
 WebSocket over TLS, TCP port 47800, JSON messages, each with a `type`. Self-signed host certificate, pinned at pairing.
 
-Pairing: host shows a 6-digit PIN, valid 2 minutes, max 5 attempts. Client sends `{"type":"pair","pin","name","role"}`, host answers `{"type":"paired","token","cert_sha256"}`. Later connections start with `{"type":"hello","token","role","version":0}`. `role` is `vr` or `client`. Unauthenticated connections get nothing but `error`.
+Pairing: host shows a 6-digit PIN, valid 2 minutes, max 5 attempts. Client sends `{"type":"pair","pin","name","role"}`, host answers `{"type":"paired","token","cert_sha256"}`. Later connections start with `{"type":"hello","token","role","version":0}`. `role` is `vr` or `client`. `cert_sha256` is lowercase hex of SHA-256 over the DER certificate, and the client refuses the pairing if it differs from the certificate it saw. `version` stays 0 for v0.x. Unauthenticated connections get nothing but `error`.
 
 Host -> all:
 - `layout`: `{"monitors":[{"id","name","x","y","width","height","refresh_hz","scale","primary","sunshine_port"}]}`. x/y are Windows virtual-desktop pixels, may be negative. Sent after hello and on every change.
 - `pointer`: `{"locked":bool,"monitor","x","y"}`. `locked` is true when a game hides or confines the cursor.
 - `input_owner`: `{"role":"vr"|"client"}`.
-- `error`: `{"code","message"}`
+- `error`: `{"code","message"}`. Codes: `auth_failed` (unknown token), `bad_pin`, `pin_expired`, `too_many_attempts`, `bad_message`, `version`.
+- `sunshine_paired`: `{"sunshine_port","ok","message"}`, the answer to `sunshine_pair`.
 
 Any -> host:
 - `mouse_move_rel` `{"dx","dy"}`, `mouse_move_abs` `{"monitor","x","y"}` with x/y 0..1, `mouse_button` `{"button":"left|right|middle|x1|x2","down"}`, `wheel` `{"dx","dy"}`
 - `key` `{"scancode","down"}`: Windows set 1 scancodes, extended keys as 0xE0xx. The host's keyboard layout (Swedish) decides the character.
+  - `wheel` is in Windows WHEEL_DELTA units: 120 per notch, integers, positive `dy` scrolls up, positive `dx` scrolls right. Smaller values are smooth scrolling.
+- `sunshine_pair` `{"sunshine_port","pin","name"}`: every Sunshine instance must also pair with Moonlight. The Moonlight side picks a 4-digit PIN and starts Moonlight pairing, then sends this. The host submits the PIN to that instance's local web API, retrying for up to 20 s until Moonlight's request has arrived, so the user never types it.
+  - Pause is `0xE11D`. Monitor `id` is a string everywhere.
+  - Senders send one `key` when a key goes down and one when it goes up, never repeats. Windows does not repeat injected keys by itself, so the host repeats the last held key with the user's Windows repeat settings.
 - `release_all`. Host also releases all keys and buttons when a connection drops.
-- `ping` `{"t"}`, host answers `pong` with the same `t`. Used to show latency.
+- `ping` `{"t"}`, host answers `pong` with the same `t`. Used to show latency and as a heartbeat: every sender pings once per second, and both sides treat 5 s without any message as a lost connection (the host then releases all keys and buttons).
 
 When `pointer.locked` is true, senders use only `mouse_move_rel`.
 
@@ -50,6 +57,7 @@ When `pointer.locked` is true, senders use only `mouse_move_rel`.
 ## Power on
 1. Try TCP 47800 for 3 s. If it answers, connect; never press the Bot.
 2. If not, tell the user the host looks off, and press only after they choose to start it. "No answer" can also mean a network fault, and a press can shut down a running PC.
+   A refused connection (TCP reset) or an answer on another port means the PC is ON and only the host app is missing: never offer a press. `vrcu-power check` exits 0 = host app answers, 1 = no answer, 3 = PC is on but the host app does not answer, 4 = cannot tell (address or local network error).
 3. Press once, then retry the connection for up to 3 minutes. Never press twice automatically.
 
 SwitchBot API v1.1: `POST /v1.1/devices/{id}/commands`, HMAC-SHA256 signed. Token and secret are entered by the user on each device and stored in that system's secret store. Never in the repo, logs, or the Arch image.

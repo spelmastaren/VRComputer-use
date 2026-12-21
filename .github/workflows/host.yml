@@ -1,0 +1,52 @@
+name: Host app
+
+on:
+  push:
+    branches: [main]
+    paths: &paths [host/**, shared/**, Cargo.toml, Cargo.lock, .github/workflows/host.yml]
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test -p vrcu-protocol -p vrcu-host --locked
+      - run: cargo build -p vrcu-host --release --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vrcu-host-windows
+          path: |
+            target/release/vrcu-host.exe
+            target/release/vrcu-host-ui.exe
+      - name: Install Sunshine
+        run: |
+          gh release download --repo LizardByte/Sunshine --pattern '*Windows*AMD64*installer.exe' --dir sunshine
+          $setup = (Get-ChildItem sunshine)[0].FullName
+          Start-Process $setup -ArgumentList '/S', '/quiet', '/norestart' -Wait
+          Test-Path 'C:\Program Files\Sunshine\sunshine.exe'
+      - name: Install the host as a service and wait for video
+        run: |
+          target\release\vrcu-host.exe install
+          if ($LASTEXITCODE) { exit 1 }
+          foreach ($i in 1..60) {
+            Start-Sleep 1
+            $status = target\release\vrcu-host.exe status | ConvertFrom-Json
+            if ($status.monitors -and -not ($status.monitors | Where-Object { $_.video.state -ne 'running' })) { break }
+          }
+          $status | ConvertTo-Json -Depth 6
+          if (-not $status.monitors) { throw 'no monitors' }
+          if ($status.monitors | Where-Object { $_.video.state -ne 'running' }) { throw 'Sunshine is not running' }
+          target\release\vrcu-host.exe pair
+      - name: Logs
+        if: always()
+        run: |
+          Get-ChildItem C:\ProgramData\VRComputerUse -Recurse -Filter *.log | ForEach-Object { "== $_"; Get-Content $_ -Tail 60 }
+          target\release\vrcu-host.exe uninstall
