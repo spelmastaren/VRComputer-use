@@ -36,7 +36,7 @@ public record ControlPanel(String title, String text, List<Button> buttons, floa
                     ? row(Action.START, "Starta datorn", Action.RETRY, "Försök igen")
                     : row(Action.RETRY, "Försök igen");
             case CONFIRM_START -> row(Action.CONFIRM_START, "Ja, starta datorn", Action.CANCEL_START, "Avbryt");
-            case START_TIMED_OUT, APP_MISSING, CANNOT_TELL -> row(Action.RETRY, "Försök igen");
+            case START_TIMED_OUT, CANNOT_TELL -> row(Action.RETRY, "Försök igen");
             case CONNECTED -> row(Action.MENU, "Stäng menyn");
             default -> List.of();
         });
@@ -83,8 +83,7 @@ public record ControlPanel(String title, String text, List<Button> buttons, floa
             case CONFIRM_START -> "Är datorn säkert av?";
             case STARTING -> "Startar datorn";
             case START_TIMED_OUT -> "Datorn svarade inte i tid";
-            case APP_MISSING -> "Datorn är på, men värdappen svarar inte";
-            case CANNOT_TELL -> "Når inte nätverket";
+            case CANNOT_TELL -> "Når varken datorn eller servern";
             case NOT_PAIRED -> "Datorn känner inte igen headsetet";
         };
     }
@@ -95,13 +94,12 @@ public record ControlPanel(String title, String text, List<Button> buttons, floa
         if (!in.detail().isEmpty()) return in.detail();
         return switch (in.state()) {
             case CONNECTED -> in.latencyMs() >= 0 ? "Svarstid " + in.latencyMs() + " ms" : "";
-            case LOOKS_OFF -> in.canStart() ? "Den är troligen av, men det kan också vara nätverket."
+            case LOOKS_OFF -> in.canStart() ? "Den är troligen av, men värdappen eller dess nätverk kan också ligga nere."
                     : "Lägg till din SwitchBot i inställningarna för att kunna starta den härifrån.";
             case CONFIRM_START -> "Ett tryck på en dator som är igång kan stänga av den.";
             case STARTING -> "Boten har tryckt. Det kan ta upp till tre minuter.";
             case START_TIMED_OUT -> "Boten trycker inte igen av sig själv.";
-            case APP_MISSING -> "Starta värdappen på datorn. Boten används inte när datorn är på.";
-            case CANNOT_TELL -> "Kolla headsetets wifi och datorns adress.";
+            case CANNOT_TELL -> "Kolla headsetets wifi. Det kan också vara servern som ligger nere.";
             case NOT_PAIRED -> "Avsluta och parkoppla igen i inställningarna.";
             default -> "";
         };

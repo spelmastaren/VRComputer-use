@@ -35,6 +35,7 @@ public final class ScreenStream {
 
     private final Context context;
     private final Settings settings;
+    private final HostRoute route;
     private final Monitor monitor;
     private final StreamPlan plan;
     private final Surface surface;
@@ -51,10 +52,11 @@ public final class ScreenStream {
      * @param slot    which of the stream processes to use, 0 to {@link #MOST} - 1
      * @param pairing one shared thread, since Moonlight pairs with one instance at a time
      */
-    public ScreenStream(Context context, Settings settings, int slot, Monitor monitor, StreamPlan plan,
-                        Surface surface, Supplier<ControlClient> control, ExecutorService pairing, Listener listener) {
+    public ScreenStream(Context context, Settings settings, HostRoute route, int slot, Monitor monitor,
+                        StreamPlan plan, Surface surface, Supplier<ControlClient> control, ExecutorService pairing, Listener listener) {
         this.context = context;
         this.settings = settings;
+        this.route = route;
         this.monitor = monitor;
         this.plan = plan;
         this.surface = surface;
@@ -87,7 +89,6 @@ public final class ScreenStream {
         listener.onStatus(monitor.id(), "ansluter");
         pairing.execute(() -> {
             try {
-                HostRoute route = settings.route();
                 X509Certificate certificate = SunshinePairing.ensure(context, settings, route,
                         monitor.sunshinePort(), connection);
                 HostRoute.Endpoint host = route.resolve(monitor.sunshinePort());

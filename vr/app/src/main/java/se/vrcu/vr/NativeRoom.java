@@ -9,6 +9,8 @@ final class NativeRoom {
 
     interface Callbacks {
         void onStart();
+        /** The room comes in front, or gives way to another app. No frames come while it is away. */
+        void onShown(boolean shown);
         /** @param data head position, rotation and a valid flag, then x, y, z, radius and valid per fingertip */
         void onFrame(long nanoTime, float[] data);
     }

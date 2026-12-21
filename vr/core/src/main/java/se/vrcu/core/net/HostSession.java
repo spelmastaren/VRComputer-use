@@ -6,7 +6,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
-import se.vrcu.core.power.HostProbe;
+import java.util.function.Supplier;
 
 /**
  * Keeps the app connected to the host and owns the start button's rules. It checks whether the
@@ -16,7 +16,7 @@ import se.vrcu.core.power.HostProbe;
  */
 public final class HostSession {
     public enum State { CHECKING, CONNECTING, CONNECTED, LOOKS_OFF, CONFIRM_START, STARTING,
-        START_TIMED_OUT, APP_MISSING, CANNOT_TELL, NOT_PAIRED }
+        START_TIMED_OUT, CANNOT_TELL, NOT_PAIRED }
 
     public interface Presser { void press() throws IOException; }
 
@@ -27,9 +27,9 @@ public final class HostSession {
         void onConnection(ControlClient connection);
     }
 
-    private static final long START_LIMIT_MS = 3 * 60_000, RETRY_MS = 1_000;
+    /** Finding out that a host is off takes the network up to 20 s. */
+    private static final long START_LIMIT_MS = 3 * 60_000, SEARCH_LIMIT_MS = 25_000, RETRY_MS = 1_000;
 
-    interface Prober { HostProbe.Result check(HostRoute route); }
     interface Connector { ControlClient connect(HostRoute.Endpoint host, ControlClient.Listener listener); }
 
     private final ScheduledExecutorService thread = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -40,29 +40,32 @@ public final class HostSession {
     private final HostRoute route;
     private final Presser presser;
     private final Listener listener;
-    private final Prober prober;
     private final Connector connector;
-    private final long startLimitMs, retryMs;
+    private final long startLimitMs, searchLimitMs, retryMs;
 
     private State state;
     private ControlClient connection;
     private ScheduledFuture<?> next, pings;
-    private long startedAt;
+    private long startedAt, searchingSince;
 
-    /** @param presser null when no Bot has been set up */
-    public HostSession(HostRoute route, ControlClient.Credentials credentials, Presser presser, Listener listener) {
-        this(route, presser, listener, r -> HostProbe.check(r, 3000),
-                (host, l) -> ControlClient.connect(host, credentials, l), START_LIMIT_MS, RETRY_MS);
+    /**
+     * @param credentials asked for every time, since the user can pair again while the room is open
+     * @param presser     null when no Bot has been set up
+     */
+    public HostSession(HostRoute route, Supplier<ControlClient.Credentials> credentials, Presser presser,
+                       Listener listener) {
+        this(route, presser, listener, (host, l) -> ControlClient.connect(host, credentials.get(), l),
+                START_LIMIT_MS, SEARCH_LIMIT_MS, RETRY_MS);
     }
 
-    HostSession(HostRoute route, Presser presser, Listener listener, Prober prober, Connector connector,
-                long startLimitMs, long retryMs) {
+    HostSession(HostRoute route, Presser presser, Listener listener, Connector connector,
+                long startLimitMs, long searchLimitMs, long retryMs) {
         this.route = route;
         this.presser = presser;
         this.listener = listener;
-        this.prober = prober;
         this.connector = connector;
         this.startLimitMs = startLimitMs;
+        this.searchLimitMs = searchLimitMs;
         this.retryMs = retryMs;
     }
 
@@ -76,8 +79,8 @@ public final class HostSession {
                 set(State.CONFIRM_START, "");
             } else if (state == State.CONFIRM_START) {
                 // The answer can be minutes old, and someone may have turned the computer on since.
-                HostProbe.Result now = prober.check(route);
-                if (now != HostProbe.Result.NO_ANSWER) {
+                HostRoute.Presence now = route.presence();
+                if (now != HostRoute.Presence.OFFLINE) {
                     react(now);
                     return;
                 }
@@ -99,7 +102,10 @@ public final class HostSession {
     public void retry() {
         run(() -> {
             if (state == State.STARTING) return;
-            if (state != State.CONNECTED && state != State.CONNECTING) set(State.CHECKING, "");
+            if (state != State.CONNECTED && state != State.CONNECTING) {
+                set(State.CHECKING, "");
+                route.hurry();
+            }
             check();
         });
     }
@@ -116,29 +122,26 @@ public final class HostSession {
         if (next != null) next.cancel(false);
         if (state == State.CONNECTED || state == State.CONNECTING || state == State.NOT_PAIRED) return;
         if (state == null) set(State.CHECKING, "");
-        react(prober.check(route));
+        react(route.presence());
     }
 
-    private void react(HostProbe.Result result) {
-        if (result == HostProbe.Result.READY) {
+    private void react(HostRoute.Presence presence) {
+        if (presence == HostRoute.Presence.ONLINE) {
             open();
             return;
         }
-        boolean starting = state == State.STARTING;
-        boolean late = System.nanoTime() - startedAt > startLimitMs * 1_000_000;
-        // Windows answers on other ports well before the host app has started.
-        if (!starting || late) {
-            switch (result) {
-                case ON_WITHOUT_APP -> set(State.APP_MISSING, "");
-                case CANNOT_TELL -> set(State.CANNOT_TELL, "");
-                default -> {
-                    if (starting) set(State.START_TIMED_OUT, "");
-                    else if (state != State.LOOKS_OFF && state != State.CONFIRM_START
-                            && state != State.START_TIMED_OUT) set(State.LOOKS_OFF, "");
-                }
-            }
+        if (state == State.STARTING) {
+            if (passed(startedAt, startLimitMs)) set(State.START_TIMED_OUT, "");
+        } else if (presence == HostRoute.Presence.UNKNOWN) {
+            if (state != State.CHECKING || passed(searchingSince, searchLimitMs)) set(State.CANNOT_TELL, "");
+        } else if (state != State.CONFIRM_START && state != State.START_TIMED_OUT) {
+            set(State.LOOKS_OFF, "");
         }
         again();
+    }
+
+    private static boolean passed(long since, long limitMs) {
+        return System.nanoTime() - since > limitMs * 1_000_000;
     }
 
     private void open() {
@@ -158,6 +161,7 @@ public final class HostSession {
 
     private void set(State s, String detail) {
         if (s == state && detail.isEmpty()) return;
+        if (s == State.CHECKING && state != State.CHECKING) searchingSince = System.nanoTime();
         state = s;
         listener.onState(s, detail);
     }

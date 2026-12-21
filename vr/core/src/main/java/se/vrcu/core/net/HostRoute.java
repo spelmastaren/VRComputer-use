@@ -2,18 +2,23 @@ package se.vrcu.core.net;
 
 import java.io.IOException;
 
-/**
- * How to reach the host right now. Every connection attempt asks again, because either side can
- * change network at any time. A saved address is one implementation, and a peer-to-peer tunnel can
- * be another that hands out local ports.
- */
+/** How to reach the host, wherever it and the headset are. Every connection attempt asks again. */
 public interface HostRoute {
+    enum Presence {
+        ONLINE,
+        /** The host has been silent for a while although the headset's own network works. */
+        OFFLINE,
+        /** Not known yet, or the headset's own network is at fault. Says nothing about the host. */
+        UNKNOWN
+    }
+
     record Endpoint(String address, int port) {}
 
-    /** May block while a path is being set up. */
+    Presence presence();
+
+    /** Where to connect for the service that uses this port on the host. May block. */
     Endpoint resolve(int hostPort) throws IOException;
 
-    static HostRoute direct(String address) {
-        return port -> new Endpoint(address, port);
-    }
+    /** The user is waiting, or the network has changed: try to reach the host at once. */
+    void hurry();
 }

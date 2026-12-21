@@ -26,7 +26,6 @@ public final class ControlClient implements InputSink {
 
     /** Called from network threads. */
     public interface Listener {
-        default void onPaired(Credentials credentials) {}
         default void onLayout(List<Monitor> monitors) {}
         default void onPointerLocked(boolean locked) {}
         default void onInputOwner(boolean headset) {}
@@ -37,17 +36,11 @@ public final class ControlClient implements InputSink {
     }
 
     private final Listener listener;
-    private final PinnedTls tls;
     private final OkHttpClient http;
     private final WebSocket socket;
     private final AtomicBoolean closed = new AtomicBoolean();
     private volatile String refused;
     private volatile long heardAt = System.nanoTime();
-
-    public static ControlClient pair(HostRoute.Endpoint host, String pin, String deviceName, Listener listener) {
-        return new ControlClient(host, null, message("pair").put("pin", pin).put("name", deviceName)
-                .put("role", "vr"), listener);
-    }
 
     public static ControlClient connect(HostRoute.Endpoint host, Credentials credentials, Listener listener) {
         return new ControlClient(host, credentials.certificate(), message("hello")
@@ -56,8 +49,7 @@ public final class ControlClient implements InputSink {
 
     private ControlClient(HostRoute.Endpoint host, String certificate, JSONObject greeting, Listener listener) {
         this.listener = listener;
-        tls = new PinnedTls(certificate);
-        http = tls.client();
+        http = new PinnedTls(certificate).client();
         HttpUrl url = new HttpUrl.Builder().scheme("https").host(host.address()).port(host.port()).build();
         socket = http.newWebSocket(new Request.Builder().url(url).build(), new WebSocketListener() {
             @Override public void onOpen(WebSocket ws, Response response) { ws.send(greeting.toString()); }
@@ -77,15 +69,6 @@ public final class ControlClient implements InputSink {
         try {
             JSONObject m = new JSONObject(text);
             switch (m.getString("type")) {
-                case "paired" -> {
-                    String certificate = m.getString("cert_sha256").toLowerCase(java.util.Locale.ROOT);
-                    if (!certificate.equals(tls.seen())) {
-                        refused = "wrong_certificate";
-                        close();
-                    } else {
-                        listener.onPaired(new Credentials(m.getString("token"), certificate));
-                    }
-                }
                 case "layout" -> listener.onLayout(Monitor.parseLayout(m));
                 case "pointer" -> listener.onPointerLocked(m.optBoolean("locked"));
                 case "input_owner" -> listener.onInputOwner(m.getString("role").equals("vr"));

@@ -19,7 +19,7 @@ import se.vrcu.core.math.Pose;
 import se.vrcu.core.math.Quat;
 import se.vrcu.core.math.Vec3;
 import se.vrcu.core.net.ControlClient;
-import se.vrcu.core.net.HostRoute;
+import se.vrcu.core.net.LinkRoute;
 import se.vrcu.core.power.SwitchBot;
 
 /** What the user has set up. Tokens are encrypted with a key that never leaves the headset. */
@@ -33,10 +33,13 @@ public final class Settings {
 
     // The host
 
-    public String address() { return store.getString("address", ""); }
+    /** The user's own server, which helps the headset find the computer from any network. */
+    public String server() { return store.getString("server", ""); }
 
-    /** The one place that decides how the host is reached. */
-    public HostRoute route() { return HostRoute.direct(address()); }
+    /** Which computer, or null before the first pairing. */
+    public String hostId() { return store.getString("host_id", null); }
+
+    public boolean paired() { return hostId() != null && credentials() != null; }
 
     public ControlClient.Credentials credentials() {
         String token = secret("host_token"), certificate = store.getString("host_certificate", null);
@@ -44,14 +47,15 @@ public final class Settings {
     }
 
     /** A newly paired host may be another computer, so what was known about the old one goes. */
-    public void setHost(String address, ControlClient.Credentials credentials) {
+    public void setHost(String server, LinkRoute.Paired host) {
         SharedPreferences.Editor edit = store.edit();
         for (String key : store.getAll().keySet()) if (key.startsWith("sunshine_")) edit.remove(key);
-        edit.putString("address", address).putString("host_certificate", credentials.certificate()).apply();
-        setSecret("host_token", credentials.token());
+        edit.putString("server", server).putString("host_id", host.hostId()).putString("host_name", host.hostName())
+                .putString("host_certificate", host.credentials().certificate()).apply();
+        setSecret("host_token", host.credentials().token());
     }
 
-    public void setAddress(String address) { store.edit().putString("address", address).apply(); }
+    public String hostName() { return store.getString("host_name", ""); }
 
     public X509Certificate sunshineCertificate(int port) {
         String saved = store.getString("sunshine_" + port, null);

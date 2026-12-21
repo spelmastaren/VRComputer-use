@@ -4,6 +4,7 @@ import android.content.Context;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.view.Surface;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -27,8 +28,10 @@ import se.vrcu.core.math.Pose;
 import se.vrcu.core.math.Quat;
 import se.vrcu.core.math.Vec3;
 import se.vrcu.core.net.ControlClient;
+import se.vrcu.core.net.HostRoute;
 import se.vrcu.core.net.HostSession;
 import se.vrcu.core.net.HostSession.State;
+import se.vrcu.core.net.LinkRoute;
 import se.vrcu.core.power.SwitchBot;
 import se.vrcu.core.ui.ControlPanel;
 import se.vrcu.vr.draw.Drawings;
@@ -50,6 +53,8 @@ final class Room implements NativeRoom.Callbacks {
     private final Runnable leave;
     private final InputGate gate;
     private final Workspace workspace;
+    private final HostTunnel tunnel;
+    private final HostRoute route;
     private final HostSession session;
     private final ConcurrentLinkedQueue<Runnable> queue = new ConcurrentLinkedQueue<>();
     private final HandlerThread paintThread = new HandlerThread("paint");
@@ -66,6 +71,8 @@ final class Room implements NativeRoom.Callbacks {
     private boolean handsSeen = true;
     private long handsSeenAt;
     private Pose head = Pose.IDENTITY;
+    private boolean shown;
+    private List<Monitor> monitors = List.of();
 
     private final Map<String, Screen> screens = new HashMap<>();
     private final Map<String, String> problems = new TreeMap<>();
@@ -92,10 +99,21 @@ final class Room implements NativeRoom.Callbacks {
         String bot = settings.botId();
         HostSession.Presser presser = account == null || bot == null ? null : () -> new SwitchBot(account).press(bot);
         canStart = presser != null;
-        session = new HostSession(settings.route(), settings.credentials(), presser, new FromHost());
+        tunnel = HostTunnel.of(context);
+        tunnel.open();
+        // Looked up every time, since the user can pair again while the room is open.
+        route = new HostRoute() {
+            private LinkRoute now() { return new LinkRoute(tunnel, settings.hostId()); }
+            @Override public Presence presence() { return now().presence(); }
+            @Override public Endpoint resolve(int hostPort) throws IOException { return now().resolve(hostPort); }
+            @Override public void hurry() { now().hurry(); }
+        };
+        session = new HostSession(route, settings::credentials, presser, new FromHost());
     }
 
     InputGate gate() { return gate; }
+
+    void retry() { session.retry(); }
 
     void later(Runnable r) { queue.add(r); }
 
@@ -113,6 +131,14 @@ final class Room implements NativeRoom.Callbacks {
         mark.paint(c -> drawings.mark(c, MARK_PIXELS));
         NativeRoom.showSurroundings(showRoom);
         session.start();
+    }
+
+    /** Another app, such as SteamVR's, needs the decoders and the network that the streams use. */
+    @Override public void onShown(boolean now) {
+        if (shown == now) return;
+        shown = now;
+        if (!now) gate.releaseAll();
+        showMonitors();
     }
 
     private static int pixels(float metres) { return Math.round(metres * 1000 * Drawings.PIXELS_PER_MM); }
@@ -200,6 +226,7 @@ final class Room implements NativeRoom.Callbacks {
         screens.values().forEach(s -> s.stream().close());
         pairing.shutdownNow();
         paintThread.quit();
+        tunnel.close();
     }
 
     // The host
@@ -210,9 +237,14 @@ final class Room implements NativeRoom.Callbacks {
         workspace.setConnection(connected, headsetControls);
     }
 
-    /** Keeps the streams whose monitor is unchanged, so moving a monitor in Windows does not interrupt it. */
     private void setMonitors(List<Monitor> all) {
-        List<Monitor> monitors = all.size() <= ScreenStream.MOST ? all : all.subList(0, ScreenStream.MOST);
+        monitors = all.size() <= ScreenStream.MOST ? all : all.subList(0, ScreenStream.MOST);
+        showMonitors();
+    }
+
+    /** Keeps the streams whose monitor is unchanged, so moving a monitor in Windows does not interrupt it. */
+    private void showMonitors() {
+        List<Monitor> monitors = shown ? this.monitors : List.of();
         Map<String, StreamPlan> plans = StreamPlan.plan(monitors, settings.megabits() * 1000);
         Map<String, Screen> kept = new HashMap<>();
         for (Monitor m : monitors) {
@@ -247,7 +279,7 @@ final class Room implements NativeRoom.Callbacks {
             problems.put(m.id(), "headsetet kan inte visa " + m.width() + " × " + m.height());
             return;
         }
-        ScreenStream stream = new ScreenStream(context, settings, slot, m, plan, surface, () -> connection, pairing,
+        ScreenStream stream = new ScreenStream(context, settings, route, slot, m, plan, surface, () -> connection, pairing,
                 (id, text) -> later(() -> {
                     if (text.isEmpty()) problems.remove(id);
                     else if (screens.containsKey(id)) problems.put(id, text);
@@ -263,7 +295,7 @@ final class Room implements NativeRoom.Callbacks {
                 state = s;
                 detail = d;
                 // Pictures from a computer that is off would only be old ones.
-                if (s == State.LOOKS_OFF || s == State.APP_MISSING || s == State.NOT_PAIRED) setMonitors(List.of());
+                if (s == State.LOOKS_OFF || s == State.NOT_PAIRED) setMonitors(List.of());
             });
         }
         @Override public void onConnection(ControlClient c) {

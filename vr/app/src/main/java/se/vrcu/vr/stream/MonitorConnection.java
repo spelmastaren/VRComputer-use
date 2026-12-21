@@ -34,7 +34,8 @@ final class MonitorConnection implements NvConnectionListener {
         void onLost(String why);
     }
 
-    private static final int PACKET_SIZE = 1392;
+    /** Small enough to pass through the encrypted connection whole. A split packet is lost if either half is. */
+    private static final int PACKET_SIZE = 1024;
 
     private final Context context;
     private final StreamRequest request;
@@ -77,7 +78,8 @@ final class MonitorConnection implements NvConnectionListener {
                 .setEnableSops(false)
                 .enableLocalAudioPlayback(!request.sound())
                 .setMaxPacketSize(PACKET_SIZE)
-                .setRemoteConfiguration(StreamConfiguration.STREAM_CFG_AUTO)
+                // The host is always on this address of the headset itself, whatever the real way there is.
+                .setRemoteConfiguration(StreamConfiguration.STREAM_CFG_LOCAL)
                 .setSupportedVideoFormats(formats)
                 .setAudioConfiguration(MoonBridge.AUDIO_CONFIGURATION_STEREO)
                 .setColorSpace(decoder.getPreferredColorSpace())

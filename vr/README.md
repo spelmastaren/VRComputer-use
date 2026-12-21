@@ -18,8 +18,9 @@ inställningarna.
 
 ## Använda
 
-Första gången: skriv in datorns adress och PIN-koden från värdappen. Vill du kunna starta datorn
-härifrån lägger du också till din SwitchBot.
+Första gången: välj att parkoppla i värdappen och skriv in serverns adress och koden med 10 siffror som
+den visar. Datorn och headsetet får vara på olika nätverk, både då och sedan, och byta IP-adress när
+som helst. Vill du kunna starta datorn härifrån lägger du också till din SwitchBot.
 
 - **Lägg på bordet** i panelen placerar tangentbordet. Håll båda pekfingrarna stilla på bordet där
   det ska ligga.
@@ -29,6 +30,8 @@ härifrån lägger du också till din SwitchBot.
   högerklickar, och tryck följt av drag drar. Knapparna längst ner går att hålla inne.
 - Kopplar du en riktig mus till headsetet försvinner styrplattan, och ett riktigt tangentbord tar
   bort det virtuella. När en klientdator styr försvinner båda.
+- Byter du till en annan app pausas bilderna men anslutningen hålls igång, så att allt är framme när du
+  kommer tillbaka.
 - **Starta datorn** syns bara när datorn verkar vara av, och trycker en gång efter att du svarat ja.
 
 ## Så är den byggd
@@ -43,9 +46,18 @@ Varje skärm är ett eget lager i headsetets kompositor, och avkodaren skriver d
 kopieras alltså inte på vägen. Moonlights C-bibliotek klarar en anslutning per process, så varje
 skärm har en egen process. Högst sex skärmar kan visas.
 
-`HostRoute` är det enda stället som vet hur datorn nås. En peer-to-peer-anslutning byts in där.
+Datorn nås genom anslutningsbiblioteket `shared/link`, som öppnar datorns portar på headsetet självt.
+`HostTunnel` kör den enda kopian av det, `LinkService` håller den vid liv, och `LinkRoute` översätter
+mellan den och resten av appen. Headsetets nyckel ligger i appens privata mapp. `VrcuLink.java` är en
+kopia från `shared/link/android` och ska ändras där.
 
 ```
 ./gradlew -p core test       # logiken, kräver bara Java
-./gradlew :app:assembleDebug # hela appen, kräver Android SDK
+./gradlew :app:assembleDebug # hela appen, kräver Android SDK och biblioteket nedan
+```
+
+GitHub bygger `libvrcu_link.so` innan appen, se `.github/workflows/vr.yml`. Lokalt, från `shared/link`:
+
+```
+cargo ndk -t arm64-v8a -P 29 -o ../../vr/app/src/main/jniLibs build --release --locked --features jni
 ```

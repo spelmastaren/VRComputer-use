@@ -58,6 +58,7 @@ public:
     Room(JNIEnv* env, jobject activity, jobject callbacks) : env_(env), callbacks_(callbacks) {
         jclass type = env->GetObjectClass(callbacks);
         onStart_ = env->GetMethodID(type, "onStart", "()V");
+        onShown_ = env->GetMethodID(type, "onShown", "(Z)V");
         onFrame_ = env->GetMethodID(type, "onFrame", "(J[F)V");
         createEgl();
         createInstance(activity);
@@ -344,11 +345,13 @@ private:
                 check(xrBeginSession(session_, &info), "xrBeginSession");
                 running_ = true;
                 raiseRefreshRate();
+                env_->CallVoidMethod(callbacks_, onShown_, JNI_TRUE);
                 break;
             }
             case XR_SESSION_STATE_STOPPING:
                 running_ = false;
                 xrEndSession(session_);
+                env_->CallVoidMethod(callbacks_, onShown_, JNI_FALSE);
                 break;
             case XR_SESSION_STATE_EXITING:
             case XR_SESSION_STATE_LOSS_PENDING:
@@ -460,7 +463,7 @@ private:
 
     JNIEnv* env_;
     jobject callbacks_;
-    jmethodID onStart_ = nullptr, onFrame_ = nullptr;
+    jmethodID onStart_ = nullptr, onShown_ = nullptr, onFrame_ = nullptr;
 
     EGLDisplay display_ = EGL_NO_DISPLAY;
     EGLConfig config_ = nullptr;

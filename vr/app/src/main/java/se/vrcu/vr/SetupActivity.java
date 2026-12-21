@@ -3,7 +3,6 @@ package se.vrcu.vr;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
-import android.os.Build;
 import android.os.Bundle;
 import android.text.InputType;
 import android.view.View;
@@ -16,8 +15,6 @@ import java.io.IOException;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import se.vrcu.core.net.ControlClient;
-import se.vrcu.core.net.HostRoute;
 import se.vrcu.core.power.SwitchBot;
 
 /** Settings in a flat window: which computer, which SwitchBot, and how much of the network to use. */
@@ -44,14 +41,12 @@ public final class SetupActivity extends Activity {
         enter = button("Öppna skärmarna", v -> openRoom());
 
         text("Datorn", 24);
-        EditText address = field("Datorns adress", settings.address(), false);
-        EditText pin = field("PIN som värdappen visar", "", false);
-        pin.setInputType(InputType.TYPE_CLASS_NUMBER);
-        button("Parkoppla", v -> pair(address.getText().toString().trim(), pin.getText().toString().trim()));
-        button("Byt bara adress", v -> {
-            settings.setAddress(address.getText().toString().trim());
-            hostStatus.setText("Adressen är sparad.");
-        });
+        text("Välj att parkoppla i värdappen på datorn. Den visar båda uppgifterna. Datorn och headsetet får "
+                + "vara på olika nätverk.", 16);
+        EditText server = field("Serverns adress", settings.server(), false);
+        EditText code = field("Koden med 10 siffror", "", false);
+        code.setInputType(InputType.TYPE_CLASS_PHONE);  // allows the spaces in the code
+        button("Parkoppla", v -> pair(server.getText().toString().trim(), code.getText().toString()));
         hostStatus = text("", 16);
 
         text("Startknappen (SwitchBot)", 24);
@@ -90,50 +85,40 @@ public final class SetupActivity extends Activity {
     }
 
     private void showPaired() {
-        boolean paired = settings.credentials() != null;
-        enter.setEnabled(paired);
-        hostStatus.setText(paired ? "Parkopplad." : "Inte parkopplad än.");
+        enter.setEnabled(settings.paired());
+        hostStatus.setText(settings.paired() ? "Parkopplad med " + settings.hostName() + "." : "Inte parkopplad än.");
     }
 
-    private void pair(String address, String pin) {
-        if (address.isEmpty() || pin.isEmpty()) {
-            hostStatus.setText("Fyll i både adress och PIN.");
+    private void pair(String server, String code) {
+        if (server.isEmpty() || code.replaceAll("\\D", "").length() != 10) {
+            hostStatus.setText("Fyll i serverns adress och alla 10 siffror i koden.");
             return;
         }
         hostStatus.setText("Parkopplar …");
         work.execute(() -> {
             try {
-                HostRoute.Endpoint host = HostRoute.direct(address).resolve(ControlClient.PORT);
-                ControlClient[] client = new ControlClient[1];
-                client[0] = ControlClient.pair(host, pin, Build.MODEL, new ControlClient.Listener() {
-                    private boolean paired;
-
-                    @Override public void onPaired(ControlClient.Credentials credentials) {
-                        paired = true;
-                        settings.setHost(address, credentials);
-                        runOnUiThread(SetupActivity.this::showPaired);
-                        client[0].close();
-                    }
-
-                    @Override public void onClosed(String code, String message) {
-                        if (!paired) runOnUiThread(() -> hostStatus.setText(explain(code)));
-                    }
-                });
-            } catch (IOException | IllegalArgumentException e) {
-                runOnUiThread(() -> hostStatus.setText("Adressen går inte att använda."));
+                settings.setHost(server, HostTunnel.of(this).pair(server, code));
+                runOnUiThread(this::showPaired);
+            } catch (IOException e) {
+                runOnUiThread(() -> hostStatus.setText(explain(String.valueOf(e.getMessage()))));
             }
         });
     }
 
-    private static String explain(String code) {
-        if (code == null) return "Datorn svarar inte. Kolla adressen och att värdappen är igång.";
-        return switch (code) {
-            case "bad_pin" -> "Fel PIN.";
-            case "pin_expired" -> "PIN-koden har gått ut. Visa en ny i värdappen.";
-            case "too_many_attempts" -> "För många försök. Visa en ny PIN i värdappen.";
-            case "wrong_certificate" -> "Datorns certifikat stämmer inte. Något ligger emellan, så inget sparades.";
-            default -> "Parkopplingen misslyckades (" + code + ").";
-        };
+    /** The library explains itself in English. What the user can do something about is translated. */
+    private static String explain(String error) {
+        if (error.contains("wrong PIN") || error.contains("the pairing code is wrong")) {
+            return "Koden är fel eller har gått ut. Visa en ny i värdappen.";
+        }
+        if (error.contains("too many attempts")) return "För många försök. Vänta en minut.";
+        if (error.contains("server address") || error.contains("cannot reach the server")
+                || error.contains("server does not answer")) {
+            return "Servern svarar inte. Kolla adressen och headsetets wifi.";
+        }
+        if (error.contains("the host")) {
+            return "Servern svarar, men inte datorn. Visa en ny kod i värdappen och försök igen. (" + error + ")";
+        }
+        return "Parkopplingen misslyckades (" + error + ").";
     }
 
     private void findBots(SwitchBot.Account account) {

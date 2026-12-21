@@ -17,12 +17,9 @@ import okhttp3.OkHttpClient;
 /** TLS against the host's self signed certificate, recognised by its fingerprint. */
 final class PinnedTls implements X509TrustManager {
     private final String expected;
-    private volatile String seen;
 
-    /** @param expected lowercase hex SHA-256, or null while pairing, when it is not known yet */
+    /** @param expected lowercase hex SHA-256 */
     PinnedTls(String expected) { this.expected = expected; }
-
-    String seen() { return seen; }
 
     OkHttpClient client() {
         try {
@@ -43,8 +40,7 @@ final class PinnedTls implements X509TrustManager {
     }
 
     @Override public void checkServerTrusted(X509Certificate[] chain, String type) throws CertificateException {
-        seen = fingerprint(chain[0]);
-        if (expected != null && !expected.equals(seen)) {
+        if (!expected.equals(fingerprint(chain[0]))) {
             throw new CertificateException("the host's certificate is not the one it was paired with");
         }
     }

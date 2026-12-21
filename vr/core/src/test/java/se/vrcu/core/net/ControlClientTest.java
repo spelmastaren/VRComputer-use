@@ -47,7 +47,6 @@ class ControlClientTest {
     private HostRoute.Endpoint endpoint() { return new HostRoute.Endpoint(host.getHostName(), host.getPort()); }
 
     private final HostSession.Listener listener = new HostSession.Listener() {
-        @Override public void onPaired(ControlClient.Credentials c) { events.add(c); }
         @Override public void onLayout(List<Monitor> m) { events.add(m); }
         @Override public void onInputOwner(boolean headset) { events.add("owner " + headset); }
         @Override public void onSunshinePaired(int port, boolean ok, String m) { events.add(port + " " + ok); }
@@ -72,23 +71,6 @@ class ControlClientTest {
     private static final String LAYOUT = """
             {"type":"layout","monitors":[{"id":"1","name":"A","x":0,"y":0,"width":1920,"height":1080,
             "refresh_hz":144,"scale":1,"primary":true,"sunshine_port":47989}]}""";
-
-    @Test void pairsAndChecksTheCertificate() throws Exception {
-        ControlClient.pair(endpoint(), "123456", "Quest 3", listener);
-        JSONObject m = fromClient();
-        assertEquals("pair", m.getString("type"));
-        assertEquals("123456", m.getString("pin"));
-        assertEquals("vr", m.getString("role"));
-        client.send("{\"type\":\"paired\",\"token\":\"t0k\",\"cert_sha256\":\"" + fingerprint + "\"}");
-        assertEquals(new ControlClient.Credentials("t0k", fingerprint), event());
-    }
-
-    @Test void refusesToPairThroughSomeoneInTheMiddle() throws Exception {
-        ControlClient.pair(endpoint(), "123456", "Quest 3", listener);
-        fromClient();
-        client.send("{\"type\":\"paired\",\"token\":\"t0k\",\"cert_sha256\":\"" + "0".repeat(64) + "\"}");
-        assertEquals("closed wrong_certificate", event());
-    }
 
     @Test void aHostWithAnotherCertificateNeverSeesTheToken() throws Exception {
         ControlClient.connect(endpoint(), new ControlClient.Credentials("t0k", "ab".repeat(32)), listener);
@@ -130,9 +112,12 @@ class ControlClientTest {
     }
 
     @Test void theSessionConnectsReconnectsAndStopsWhenUnpaired() throws Exception {
-        HostSession session = new HostSession(port -> endpoint(), null, listener,
-                r -> se.vrcu.core.power.HostProbe.Result.READY,
-                (h, l) -> ControlClient.connect(h, new ControlClient.Credentials("t0k", fingerprint), l), 1000, 20);
+        HostSession session = new HostSession(new HostRoute() {
+            @Override public Presence presence() { return Presence.ONLINE; }
+            @Override public Endpoint resolve(int port) { return endpoint(); }
+            @Override public void hurry() {}
+        }, null, listener, (h, l) -> ControlClient.connect(h, new ControlClient.Credentials("t0k", fingerprint), l),
+                1000, 1000, 20);
         session.start();
         assertEquals(State.CHECKING, event());
         assertEquals(State.CONNECTING, event());

@@ -8,13 +8,13 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.*;
+import se.vrcu.core.net.HostRoute.Presence;
 import se.vrcu.core.net.HostSession.State;
-import se.vrcu.core.power.HostProbe.Result;
 
 class HostSessionTest {
     private final BlockingQueue<State> states = new LinkedBlockingQueue<>();
-    private final AtomicInteger presses = new AtomicInteger();
-    private volatile Result network = Result.NO_ANSWER;
+    private final AtomicInteger presses = new AtomicInteger(), hurries = new AtomicInteger();
+    private volatile Presence host = Presence.OFFLINE;
     private volatile String detail;
     private volatile IOException botError;
     private HostSession session;
@@ -24,10 +24,15 @@ class HostSessionTest {
             @Override public void onState(State s, String d) { detail = d; states.add(s); }
             @Override public void onConnection(ControlClient c) {}
         };
-        session = new HostSession(HostRoute.direct("host"), () -> {
+        HostRoute route = new HostRoute() {
+            @Override public Presence presence() { return host; }
+            @Override public Endpoint resolve(int port) { return new Endpoint("host", port); }
+            @Override public void hurry() { hurries.incrementAndGet(); }
+        };
+        session = new HostSession(route, () -> {
             presses.incrementAndGet();
             if (botError != null) throw botError;
-        }, listener, route -> network, (host, l) -> null, startLimitMs, 15);
+        }, listener, (h, l) -> null, startLimitMs, 200, 15);
         session.start();
     }
 
@@ -49,10 +54,10 @@ class HostSessionTest {
         session.pressStart();
         expect(State.STARTING);
         session.pressStart();
-        network = Result.ON_WITHOUT_APP;
+        host = Presence.UNKNOWN;
         Thread.sleep(100);
-        assertTrue(states.isEmpty(), "Windows is up before the host app");
-        network = Result.READY;
+        assertTrue(states.isEmpty(), "a network that comes and goes does not end the wait");
+        host = Presence.ONLINE;
         expect(State.CONNECTING);
         assertEquals(1, presses.get());
     }
@@ -61,27 +66,30 @@ class HostSessionTest {
         start(60_000);
         expect(State.CHECKING);
         expect(State.LOOKS_OFF);
-        network = Result.ON_WITHOUT_APP;
         session.pressStart();
+        expect(State.CONFIRM_START);
+        host = Presence.ONLINE;
         session.pressStart();
-        State last = null;
-        for (State s; (s = states.poll(200, TimeUnit.MILLISECONDS)) != null; ) last = s;
-        assertEquals(State.APP_MISSING, last);
-        session.pressStart();
+        expect(State.CONNECTING);
         assertEquals(0, presses.get());
     }
 
-    @Test void refusesToPressUnlessTheComputerLooksOff() throws Exception {
-        for (Result r : new Result[] {Result.ON_WITHOUT_APP, Result.CANNOT_TELL}) {
-            states.clear();
-            network = r;
-            start(60_000);
-            session.pressStart();
-            session.pressStart();
-            Thread.sleep(80);
-            assertEquals(0, presses.get(), r.name());
-            session.stop();
-        }
+    @Test void neverOffersToPressWhenOnlyTheNetworkIsAtFault() throws Exception {
+        host = Presence.UNKNOWN;
+        start(60_000);
+        expect(State.CHECKING);
+        Thread.sleep(80);
+        assertTrue(states.isEmpty(), "finding out takes a while");
+        expect(State.CANNOT_TELL);
+        session.pressStart();
+        session.pressStart();
+        Thread.sleep(80);
+        assertEquals(0, presses.get());
+        session.retry();
+        expect(State.CHECKING);
+        host = Presence.OFFLINE;
+        expect(State.LOOKS_OFF);
+        assertEquals(1, hurries.get());
     }
 
     @Test void givesUpWithoutASecondPress() throws Exception {
@@ -118,7 +126,7 @@ class HostSessionTest {
         start(60_000);
         expect(State.CHECKING);
         expect(State.LOOKS_OFF);
-        network = Result.READY;
+        host = Presence.ONLINE;
         expect(State.CONNECTING);
     }
 }

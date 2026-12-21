@@ -14,11 +14,12 @@ public final class RoomActivity extends Activity {
     static final String ERROR = "error";
 
     private PhysicalInput physical;
+    private Room room;
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         Settings settings = new Settings(this);
-        if (settings.credentials() == null) {
+        if (!settings.paired()) {
             finish();
             return;
         }
@@ -29,13 +30,21 @@ public final class RoomActivity extends Activity {
         setContentView(view);
         view.requestFocus();
 
-        Room room = new Room(this, settings, NativeRoom::requestExit);
+        startService(new Intent(this, LinkService.class));
+        room = new Room(this, settings, NativeRoom::requestExit);
         physical = new PhysicalInput(getSystemService(InputManager.class), view, room.gate(), room::setPhysical);
         new Thread(() -> {
             String error = NativeRoom.run(this, room);
             room.close();
+            stopService(new Intent(this, LinkService.class));
             runOnUiThread(() -> leave(error));
         }, "room").start();
+    }
+
+    /** The user may have paired again in the settings meanwhile. */
+    @Override protected void onResume() {
+        super.onResume();
+        if (room != null) room.retry();
     }
 
     private void leave(String error) {
