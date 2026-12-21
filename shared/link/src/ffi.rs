@@ -34,6 +34,7 @@ enum Command {
     Unforward { peer: String, #[serde(flatten)] forward: ForwardSpec },
     OpenPairing { #[serde(default)] extra: Value },
     ClosePairing,
+    PairingOpen,
     SetServer { code: Option<String> },
     RemovePeer { peer: String },
 }
@@ -102,6 +103,7 @@ pub fn command(link: &Link, request: &str) -> String {
                 runtime().block_on(link.close_pairing());
                 Value::Null
             }
+            Command::PairingOpen => link.pairing_open().into(),
             Command::SetServer { code } => {
                 link.set_server(code.as_deref())?;
                 Value::Null

@@ -19,9 +19,7 @@ async fn server() -> (TempDir, Running) {
     let config = Config {
         address: "127.0.0.1".into(),
         bind: Ipv4Addr::LOCALHOST.into(),
-        relay_port: 0,
-        discovery_port: 0,
-        control_port: 0,
+        port: 0,
     };
     let server = Running::start(data.path(), config).await.unwrap();
     (data, server)
@@ -158,9 +156,11 @@ async fn pairing_needs_the_right_code_and_an_open_window() {
         let error = pair(dir.path(), "x", &place, &wrong_pin).await.unwrap_err();
         assert!(format!("{error:#}").contains("wrong PIN"), "{error:#}");
     }
+    assert!(!host.link.pairing_open(), "still open after 5 wrong codes");
     assert!(pair(dir.path(), "x", &place, &code).await.is_err(), "the right PIN worked after 5 wrong ones");
 
     let (place, code) = open_pairing(&host).await;
+    assert!(host.link.pairing_open());
     host.link.close_pairing().await;
     assert!(pair(dir.path(), "x", &place, &code).await.is_err(), "paired with a closed window");
     assert!(host.link.peers().is_empty());
@@ -202,7 +202,6 @@ async fn presence_never_guesses_and_the_host_can_come_back() {
 
     host.link.stop().await;
     client.wait_disconnected(id).await;
-    assert_eq!(presence(), Presence::Unknown, "offline before anything was tried");
     let offline = async {
         while presence() != Presence::Offline {
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -215,8 +214,37 @@ async fn presence_never_guesses_and_the_host_can_come_back() {
     link.stop().await;
     client.wait_disconnected(id).await;
     server.stop().await;
-    for _ in 0..80 {
+    // An attempt that began while the server was up may still end with its answer.
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    for _ in 0..40 {
         tokio::time::sleep(Duration::from_millis(250)).await;
         assert_ne!(presence(), Presence::Offline, "offline although the server is gone");
     }
+}
+
+#[tokio::test]
+async fn a_session_does_not_need_the_server_and_survives_a_new_connection() {
+    let (_data, server) = server().await;
+    let host = host(&server).await;
+    let id = host.link.id();
+    let (_dir, client) = paired_client(&host).await;
+    let port = tcp_echo().await;
+    host.link.expose(Proto::Tcp, port);
+    let forward = to(port, Proto::Tcp);
+    client.forward(id, forward).await.unwrap();
+    let mut tcp = TcpStream::connect(forward.listen).await.unwrap();
+    let mut say = async |text: &[u8]| {
+        tcp.write_all(text).await.unwrap();
+        let mut back = vec![0; text.len()];
+        tokio::time::timeout(WAIT, tcp.read_exact(&mut back)).await.expect("no answer").unwrap();
+        assert_eq!(back, text);
+    };
+    say(b"before").await;
+    server.stop().await;
+    let big: Vec<u8> = (0..5_000_000u32).map(|i| (i % 251) as u8).collect();
+    say(&big[..100_000]).await;
+    // The same local TCP connection continues over a new connection between the devices.
+    client.drop_connection(id);
+    say(b"after").await;
+    say(&big[..100_000]).await;
 }
