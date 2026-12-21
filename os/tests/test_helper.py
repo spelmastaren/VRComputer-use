@@ -35,6 +35,14 @@ def test_no_disk_is_chosen_when_unsure(helper, devices, wanted):
     assert helper.find_boot_disk(devices, wanted) is None
 
 
+def test_free_space_counts_the_whole_stick_not_the_old_table(helper):
+    table = {"partitiontable": {"sectorsize": 512, "lastlba": 3388032, "partitions": [
+        {"start": 64, "size": 2896448}, {"start": 2896512, "size": 491520}]}}
+    image = 3388032 * 512
+    assert helper.free_bytes(image, table) < 0
+    assert helper.free_bytes(image + 1024**3, table) == 1022 * 1024**2
+
+
 def test_iso_uuid(helper):
     assert helper.iso_uuid(f"a=b archisosearchuuid={UUID} quiet") == UUID
     assert helper.iso_uuid("notarchisosearchuuid=x") is None

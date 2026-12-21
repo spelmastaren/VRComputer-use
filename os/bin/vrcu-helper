@@ -90,10 +90,21 @@ def boot_disk_and_partition():
 # Storage
 
 
-def largest_free_bytes(disk_path):
-    out = run("sfdisk", "--list-free", "--bytes", "--output", "Size", disk_path, check=False).stdout
-    sizes = [int(line) for line in out.splitlines() if line.strip().isdigit()]
-    return max(sizes, default=0)
+def free_bytes(disk_size, table):
+    """Space after the last partition, from `sfdisk --json`.
+
+    `sfdisk --list-free` can't be used: on a newly written stick the partition
+    table still says that the disk ends where the image ends.
+    """
+    table = table["partitiontable"]
+    ends = [p["start"] + p["size"] for p in table.get("partitions", [])]
+    # 2 MiB for alignment and the backup table.
+    return disk_size - max(ends, default=0) * table["sectorsize"] - 2 * 1024**2
+
+
+def free_bytes_on(disk):
+    done = run("sfdisk", "--json", disk["path"], check=False)
+    return free_bytes(int(disk["size"]), json.loads(done.stdout)) if done.returncode == 0 else 0
 
 
 def status():
@@ -103,7 +114,7 @@ def status():
     if disk is None:
         return {"state": "unsupported"}
     if partition is None:
-        return {"state": "none" if largest_free_bytes(disk["path"]) >= MINIMUM_BYTES
+        return {"state": "none" if free_bytes_on(disk) >= MINIMUM_BYTES
                 else "unsupported"}
     # An interrupted first start leaves a partition without a LUKS header.
     is_luks = run("cryptsetup", "isLuks", partition["path"], check=False).returncode == 0
@@ -114,7 +125,7 @@ def add_partition(disk):
     # The image's own partitions are untouched; sfdisk only appends one and
     # moves the backup table to the real end of the stick.
     line = f'size=+, type=L, name="{LABEL}"\n'
-    if largest_free_bytes(disk["path"]) > 4 * 1024**3 + 64 * 1024**2:
+    if free_bytes_on(disk) > 4 * 1024**3 + 64 * 1024**2:
         line = f'size={MAXIMUM_SIZE}, type=L, name="{LABEL}"\n'
     run("sfdisk", "--append", "--no-reread", "--no-tell-kernel", "--wipe", "never",
         "--wipe-partitions", "never", disk["path"], stdin=line)

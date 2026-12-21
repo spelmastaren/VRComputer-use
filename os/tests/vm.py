@@ -128,10 +128,10 @@ class Machine:
         self.process.wait(timeout=90 * SLOW)
 
 
-def expect(condition, message):
+def expect(condition, message, details=""):
     print(("ok   " if condition else "FEL  ") + message, flush=True)
     if not condition:
-        raise SystemExit(1)
+        raise SystemExit(details or 1)
 
 
 def main():
@@ -159,7 +159,8 @@ def main():
 def run_first(vm):
     vm.wait_for_start()
     vm.picture("1-valj-losenord")
-    expect('"none"' in vm.shell("vrcu-helper status")[1], "nytt USB-minne: ingen inloggning finns")
+    answer = vm.shell("vrcu-helper status; lsblk")[1]
+    expect('"none"' in answer, "nytt USB-minne: ingen inloggning finns", answer)
     expect("input" in vm.shell("id vr")[1], "användaren vr får läsa mus och tangentbord")
     failed = vm.shell("systemctl --failed --no-legend --plain")[1]
     expect(".service" not in failed.split("\n", 1)[-1], f"inga tjänster har misslyckats {failed!r}")
