@@ -193,7 +193,7 @@ impl Session<'_> {
                             }
                             Ok(FromHost::Pointer { locked }) => self.locked = locked,
                             Ok(FromHost::Pong { t }) => self.observer.latency(
-                                clock.elapsed().saturating_sub(Duration::from_micros(t)),
+                                clock.elapsed().saturating_sub(Duration::try_from_secs_f64(t / 1000.0).unwrap_or_default()),
                             ),
                             Ok(FromHost::SunshinePaired { sunshine_port, ok, message }) => {
                                 if let Some(video) = &self.video {
@@ -217,7 +217,7 @@ impl Session<'_> {
                         if last_message.elapsed() > SILENCE_LIMIT {
                             break End::Lost(anyhow!("datorn slutade svara"));
                         }
-                        self.send(ToHost::Ping { t: clock.elapsed().as_micros() as u64 });
+                        self.send(ToHost::Ping { t: clock.elapsed().as_secs_f64() * 1000.0 });
                     }
                 }
             }

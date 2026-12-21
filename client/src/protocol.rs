@@ -55,7 +55,7 @@ pub enum ToHost {
     },
     ReleaseAll,
     Ping {
-        t: u64,
+        t: f64,
     },
     SunshinePair {
         sunshine_port: u16,
@@ -96,7 +96,7 @@ pub enum FromHost {
         role: Role,
     },
     Pong {
-        t: u64,
+        t: f64,
     },
     SunshinePaired {
         sunshine_port: u16,
