@@ -105,7 +105,9 @@ class Machine:
                 return output
             time.sleep(1)
         self.picture("fel")
-        print(self.shell("journalctl -b -n 80 --no-pager; cat /run/user/1000/sway.log")[1])
+        print(self.shell("export SYSTEMD_COLORS=0; systemctl list-jobs --no-pager; "
+                         "systemctl --failed --no-pager; journalctl -b -p notice -n 60 --no-pager; "
+                         "cat /run/user/1000/sway.log")[1])
         raise SystemExit(f"{script!r} gav aldrig {wanted!r}. Sista svaret:\n{output}")
 
     def wait_for_start(self):
