@@ -31,6 +31,8 @@ final class PinnedTls implements X509TrustManager {
                     .hostnameVerifier((name, session) -> true)
                     .socketFactory(new NoDelaySockets())
                     .connectTimeout(4, TimeUnit.SECONDS)
+                    // Until the host has said hello. The connection library accepts at once, also for a host that is gone.
+                    .readTimeout(4, TimeUnit.SECONDS)
                     .pingInterval(5, TimeUnit.SECONDS)
                     .retryOnConnectionFailure(false)
                     .build();
