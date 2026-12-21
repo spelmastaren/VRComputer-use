@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 
 /// Port of the host app's control channel.
 pub const CONTROL_PORT: u16 = 47800;
-/// Ports that only tell us that the PC is running: Sunshine and Windows file sharing.
-pub const SIGN_OF_LIFE_PORTS: &[u16] = &[47989, 445];
+/// Ports that only tell us that the PC is running: the host app's first Sunshine instance,
+/// Sunshine's own default, and Windows file sharing.
+pub const SIGN_OF_LIFE_PORTS: &[u16] = &[48100, 47989, 445];
 pub const CHECK_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
