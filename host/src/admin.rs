@@ -16,7 +16,7 @@ use tokio::net::TcpListener;
 use vrcu_protocol::{Monitor, Role};
 
 use crate::hub::Hub;
-use crate::net::{Net, Route};
+use crate::net::Net;
 use crate::store::{random_hex, write_atomic};
 use crate::sunshine::{Status as SunshineStatus, Sunshine};
 
@@ -84,7 +84,8 @@ pub struct DeviceReport {
     /// None until it has connected once.
     pub role: Option<Role>,
     pub connected: bool,
-    pub route: Option<Route>,
+    /// The delay to the device and back.
+    pub rtt_ms: Option<f64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -177,7 +178,7 @@ impl Parts {
                 .into_iter()
                 .map(|d| DeviceReport {
                     connected: connected.contains(&d.id),
-                    route: d.peer.as_deref().and_then(|peer| self.net.route(peer)),
+                    rtt_ms: d.peer.as_deref().and_then(|peer| self.net.rtt_ms(peer)),
                     id: d.id,
                     name: d.name,
                     role: d.role,

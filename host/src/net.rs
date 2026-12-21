@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
-use serde::{Deserialize, Serialize};
 use serde_json::json;
 use vrcu_link::iroh::EndpointId;
 use vrcu_link::{sunshine_ports, Forward, Link, PairingCode, Peer, Proto, Setup};
@@ -20,14 +19,6 @@ use crate::hub::Hub;
 /// connects to it. The address keeps them apart from the same ports here.
 const HEADSET_PORTS: [u16; 2] = [9943, 9944];
 const HEADSET_ADDRESS: [u8; 4] = [127, 0, 0, 2];
-
-/// How a connected device is reached right now.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Route {
-    /// False while the traffic goes through our server.
-    pub direct: bool,
-    pub rtt_ms: Option<f64>,
-}
 
 #[derive(Default)]
 struct State {
@@ -141,7 +132,8 @@ impl Net {
     /// The code to show, while it can be used.
     pub fn code(&self) -> Option<PairingCode> {
         self.claim();
-        self.state.lock().unwrap().code.clone().filter(|_| self.hub.is_pairing())
+        let open = self.hub.is_pairing() && self.link()?.pairing_open();
+        self.state.lock().unwrap().code.clone().filter(|_| open)
     }
 
     /// Adds a device that has paired since the last time.
@@ -149,9 +141,9 @@ impl Net {
         self.hub.claim_paired(&self.peers());
     }
 
-    pub fn route(&self, peer: &str) -> Option<Route> {
-        let status = self.link()?.status().into_iter().find(|s| s.id.to_string() == peer)?;
-        status.path.map(|path| Route { direct: path == "direct", rtt_ms: status.rtt_ms })
+    /// The delay to a connected device and back.
+    pub fn rtt_ms(&self, peer: &str) -> Option<f64> {
+        self.link()?.status().into_iter().find(|s| s.id.to_string() == peer && s.connected)?.rtt_ms
     }
 
     /// Shuts the device out at once.
@@ -165,7 +157,7 @@ impl Net {
     /// Uses the server that this setup code belongs to, or none. Returns the
     /// server's address. Connected devices reconnect by themselves.
     pub async fn set_server(&self, code: Option<&str>) -> Result<Option<String>> {
-        let address = code.map(|c| Setup::parse(c).map(|s| s.address)).transpose()?;
+        let address = code.map(|c| Setup::parse(c).map(|s| s.server.address)).transpose()?;
         let _restarting = self.restarting.lock().await;
         self.close_pairing().await;
         let Some(link) = self.state.lock().unwrap().link.take() else {

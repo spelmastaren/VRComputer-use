@@ -153,13 +153,10 @@ impl Window {
                     None => "",
                 };
                 ui.label(format!("{}{kind}", device.name));
-                ui.weak(match (&device.route, device.connected) {
-                    (Some(r), true) => {
-                        let way = if r.direct { "Ansluten direkt" } else { "Ansluten via servern" };
-                        r.rtt_ms.map_or_else(|| way.to_owned(), |ms| format!("{way}, {ms:.0} ms"))
-                    }
-                    (None, true) => "Ansluten".to_owned(),
-                    (_, false) => "Inte ansluten".to_owned(),
+                ui.weak(match (device.connected, device.rtt_ms) {
+                    (true, Some(ms)) => format!("Ansluten, {ms:.0} ms"),
+                    (true, None) => "Ansluten".to_owned(),
+                    (false, _) => "Inte ansluten".to_owned(),
                 });
                 let asked = self.removing.as_deref() == Some(&device.id);
                 if ui.button(if asked { "Klicka igen för att ta bort" } else { "Ta bort" }).clicked() {

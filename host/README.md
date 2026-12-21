@@ -21,6 +21,10 @@ in dess installationskod i fönstret, eller kör
 `.\vrcu-host.exe server <sökväg till setup-code>`. Gör det före parkopplingen. Utan
 server fungerar allt på samma nätverk.
 
+Servern hjälper bara enheterna att hitta varandra. Bild, ljud, mus och tangentbord
+går alltid direkt mellan dem. Om ett nätverk hindrar det kan du öppna UDP-port 47801
+till speldatorn i routern.
+
 `.\vrcu-host.exe uninstall` tar bort tjänsten och återställer strömknappen, men
 behåller parkopplingarna.
 

@@ -237,13 +237,8 @@ async fn a_client_computer_takes_over_until_it_is_removed() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_device_pairs_and_connects_through_our_server() {
     let data = tempfile::tempdir().unwrap();
-    let config = vrcu_server::Config {
-        address: "127.0.0.1".into(),
-        bind: std::net::Ipv4Addr::LOCALHOST.into(),
-        relay_port: 0,
-        discovery_port: 0,
-        control_port: 0,
-    };
+    let config =
+        vrcu_server::Config { address: "127.0.0.1".into(), bind: std::net::Ipv4Addr::LOCALHOST.into(), port: 0 };
     let server = vrcu_server::Running::start(data.path(), config).await.unwrap();
     let host = Host::start().await;
     assert!(host.admin(Command::SetServer { code: Some("nonsense".into()) }).await.is_err());
@@ -268,7 +263,7 @@ async fn a_device_pairs_and_connects_through_our_server() {
 
     let report = host.admin(Command::Status).await.unwrap();
     assert_eq!(report.devices.len(), 1);
-    assert!(report.devices[0].connected && report.devices[0].route.is_some(), "{:?}", report.devices);
+    assert!(report.devices[0].connected && report.devices[0].rtt_ms.is_some(), "{:?}", report.devices);
     assert_eq!(report.devices[0].name, "Quest 3");
 
     let mut tcp = TcpStream::connect(local).await.unwrap();
