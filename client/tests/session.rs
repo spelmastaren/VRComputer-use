@@ -16,11 +16,11 @@ use tokio_tungstenite::tungstenite::Message;
 use vrcu_client::capture::{Capture, Command, Event};
 use vrcu_client::control::{Control, Refused};
 use vrcu_client::engine::Input;
-use vrcu_client::link;
 use vrcu_client::protocol::{Button, ToHost};
 use vrcu_client::session::{self, Exit, Observer, Settings};
 use vrcu_client::video::{Choice, Options};
-use vrcu_switchbot::host::{Link, PairedHost};
+use vrcu_switchbot::host::{HostState, Link, PairedHost};
+use vrcu_switchbot::route::Route;
 
 const LAYOUT: &str = r#"{"type":"layout","monitors":[
     {"id":"left","name":"L","x":-1920,"y":0,"width":1920,"height":1080,"refresh_hz":60.0,"scale":1.0,"primary":false,"sunshine_port":48989},
@@ -36,6 +36,10 @@ struct MockHost {
 }
 
 async fn mock_host() -> MockHost {
+    mock_host_on(0).await
+}
+
+async fn mock_host_on(port: u16) -> MockHost {
     let key = rcgen::generate_simple_self_signed(vec!["mock".into()]).unwrap();
     let der = key.cert.der().clone();
     let cert: String = Sha256::digest(&der)
@@ -52,7 +56,7 @@ async fn mock_host() -> MockHost {
     .with_single_cert(vec![der], private.into())
     .unwrap();
     let acceptor = TlsAcceptor::from(Arc::new(config));
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
     let link = Link::Address(listener.local_addr().unwrap().to_string());
     let (seen_tx, seen) = mpsc::unbounded_channel();
     let (say, mut to_say) = mpsc::unbounded_channel::<String>();
@@ -203,7 +207,30 @@ impl Observer for Log {
     }
 }
 
+fn address_route(link: &Link) -> Route {
+    Route::open(
+        link,
+        Path::new("unused"),
+        "test",
+        &tokio::runtime::Handle::current(),
+    )
+    .unwrap()
+}
+
 fn start(
+    host: PairedHost,
+    video: Option<Options>,
+) -> (
+    FakeDevices,
+    Log,
+    tokio::task::JoinHandle<anyhow::Result<Exit>>,
+) {
+    let route = Arc::new(address_route(&host.link));
+    start_on(route, host, video)
+}
+
+fn start_on(
+    route: Arc<Route>,
     host: PairedHost,
     video: Option<Options>,
 ) -> (
@@ -216,7 +243,7 @@ fn start(
     let observer = log.clone();
     let task = tokio::spawn(async move {
         session::run(
-            Settings { host, video },
+            Settings { host, route, video },
             capture,
             &observer,
             std::future::pending(),
@@ -239,7 +266,7 @@ async fn pairs_and_refuses_wrong_code_and_wrong_certificate() {
     let host = mock_host().await;
     let connect = |pinned: Option<String>| {
         let link = host.link.clone();
-        async move { Control::connect(link::open(&link).await?.control, pinned.as_deref()).await }
+        async move { Control::connect(address_route(&link).control().await?, pinned.as_deref()).await }
     };
     let (token, cert) = connect(None)
         .await
@@ -437,4 +464,78 @@ async fn direct_mode_pairs_moonlight_and_changes_monitor() {
     wait_for_line(&moonlight_log, "stopped 127.0.0.1:48989").await;
     let log = log.0.lock().unwrap();
     assert_eq!(log.saved.last().unwrap().sunshine_ports, [47989, 48989]);
+}
+
+/// The whole way from a typed code to a key press on the host, through our own server.
+#[test]
+fn works_through_the_peer_to_peer_connection() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (server_dir, host_dir, client_dir) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let (_server, mut host, service, paired) = runtime.block_on(async {
+        let config = vrcu_server::Config {
+            address: "127.0.0.1".into(),
+            bind: std::net::Ipv4Addr::LOCALHOST.into(),
+            relay_port: 0,
+            discovery_port: 0,
+            control_port: 0,
+        };
+        let server = vrcu_server::Running::start(server_dir.path(), config)
+            .await
+            .unwrap();
+        let setup = vrcu_link::Setup::parse(&server.setup.encode()).unwrap();
+        vrcu_link::State::open(host_dir.path())
+            .unwrap()
+            .use_server(Some(setup))
+            .unwrap();
+        let host = mock_host_on(vrcu_switchbot::host::CONTROL_PORT).await;
+        let service = vrcu_link::Link::start(host_dir.path(), "Datorn", true)
+            .await
+            .unwrap();
+        service.expose(vrcu_link::Proto::Tcp, vrcu_switchbot::host::CONTROL_PORT);
+
+        let extra = serde_json::json!({ "token": "T", "cert_sha256": host.cert });
+        let shown = service.open_pairing(extra).await;
+        let place = shown.server.unwrap();
+        let paired = vrcu_link::pair(client_dir.path(), "klient", &place, &shown.code)
+            .await
+            .unwrap();
+        assert_eq!(paired.extra["token"], "T");
+        (server, host, service, paired)
+    });
+
+    let link = Link::Peer(paired.id.to_string());
+    let route =
+        Arc::new(Route::open(&link, client_dir.path(), "klient", runtime.handle()).unwrap());
+    assert_eq!(route.check(), HostState::Ready);
+    runtime.block_on(async {
+        let known = PairedHost {
+            link,
+            ..host.paired()
+        };
+        let (mut devices, _, task) = start_on(route.clone(), known, None);
+        assert!(matches!(host.next().await, ToHost::Hello { .. }));
+        devices.wait(true).await;
+        devices.key(26, true);
+        assert_eq!(
+            host.next().await,
+            ToHost::Key {
+                scancode: 0x1A,
+                down: true
+            }
+        );
+        devices.shortcut(16);
+        assert_eq!(finish(task).await, Exit::Quit);
+        // The host PC is switched off, while the server is still there.
+        service.stop().await;
+    });
+    let gone = std::time::Instant::now();
+    while route.check() == HostState::Ready {
+        assert!(gone.elapsed() < Duration::from_secs(35));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(route.check(), HostState::Off);
 }

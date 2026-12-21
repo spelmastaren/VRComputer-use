@@ -5,5 +5,6 @@
 
 pub mod host;
 pub mod power;
+pub mod route;
 pub mod secrets;
 pub mod switchbot;

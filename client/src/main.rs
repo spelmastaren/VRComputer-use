@@ -8,13 +8,16 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::runtime::Runtime;
+use vrcu_client::capture;
 use vrcu_client::control::Control;
 use vrcu_client::session::{self, Exit, Observer, Settings};
 use vrcu_client::video::{Choice, Options};
-use vrcu_client::{capture, link};
-use vrcu_switchbot::host::{self, HostState, Link, PairedHost};
+use vrcu_switchbot::host::{split_host, HostState, Link, PairedHost};
 use vrcu_switchbot::power::{self, Config, PressLog};
+use vrcu_switchbot::route::{link_dir, Route};
 use vrcu_switchbot::secrets::Secrets;
 use vrcu_switchbot::switchbot::Client;
 
@@ -42,11 +45,15 @@ enum Command {
 
 #[derive(Args)]
 struct Pair {
-    /// Datorns adress
-    #[arg(long)]
-    host: Option<String>,
+    /// Koden som visas i datorns app
     #[arg(long)]
     pin: Option<String>,
+    /// Anslutningsserverns adress, som visas bredvid koden. Behövs inte på samma nätverk
+    #[arg(long, conflicts_with = "host")]
+    server: Option<String>,
+    /// Gå direkt till en adress i stället, för test på samma nätverk
+    #[arg(long)]
+    host: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -81,8 +88,8 @@ struct Run {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = Secrets::open().and_then(|secrets| match cli.command {
-        Some(Command::Pair(pair)) => pair_with(&secrets, pair.host, pair.pin).map(|_| 0),
-        Some(Command::Unpair) => PairedHost::forget(&secrets).map(|()| {
+        Some(Command::Pair(pair)) => pair_with(&secrets, &runtime()?, pair).map(|_| 0),
+        Some(Command::Unpair) => unpair(&secrets).map(|()| {
             println!("Datorn är bortglömd här. Ta även bort klienten i datorns app.");
             0
         }),
@@ -95,9 +102,17 @@ fn main() -> ExitCode {
 }
 
 fn run(secrets: Secrets, options: Run) -> Result<u8> {
+    let runtime = runtime()?;
     let mut host = match PairedHost::load(&secrets)? {
         Some(host) => host,
-        None if interactive() => pair_with(&secrets, options.host.clone(), None)?,
+        None if interactive() => {
+            let pair = Pair {
+                pin: None,
+                server: None,
+                host: options.host.clone(),
+            };
+            pair_with(&secrets, &runtime, pair)?
+        }
         None => {
             eprintln!("Ingen dator är parkopplad. Kör: vrcu-client pair");
             return Ok(NOT_PAIRED);
@@ -113,7 +128,13 @@ fn run(secrets: Secrets, options: Run) -> Result<u8> {
     };
     // Before anything else, so that a missing permission is seen at once.
     let capture = capture::start()?;
-    if !make_ready(&secrets, &host.link)? {
+    let route = Arc::new(Route::open(
+        &host.link,
+        &link_dir()?,
+        &computer_name(),
+        runtime.handle(),
+    )?);
+    if !make_ready(&secrets, &route)? {
         return Ok(UNREACHABLE);
     }
     let video = (mode == Mode::Direct).then(|| Options {
@@ -134,12 +155,19 @@ fn run(secrets: Secrets, options: Run) -> Result<u8> {
         live: io::stdout().is_terminal(),
         latency_shown: AtomicBool::new(false),
     };
-    let exit = runtime()?.block_on(session::run(
-        Settings { host, video },
+    let exit = runtime.block_on(session::run(
+        Settings {
+            host,
+            route: route.clone(),
+            video,
+        },
         capture,
         &screen,
         shutdown(),
     ))?;
+    if let Ok(route) = Arc::try_unwrap(route) {
+        route.close();
+    }
     screen.say("Avslutad.");
     Ok(match exit {
         Exit::Quit => 0,
@@ -149,15 +177,15 @@ fn run(secrets: Secrets, options: Run) -> Result<u8> {
 }
 
 /// Makes sure that the host is on. Starts it only if the user says so.
-fn make_ready(secrets: &Secrets, link: &Link) -> Result<bool> {
-    let state = link.check();
+fn make_ready(secrets: &Secrets, route: &Route) -> Result<bool> {
+    let state = route.check();
     match &state {
         HostState::Ready => return Ok(true),
         HostState::OnWithoutApp => {
             println!("Datorn är på, men värdappen svarar inte. Väntar på den.");
-            return Ok(wait(link));
+            return Ok(wait(route));
         }
-        HostState::Off => println!("Datorn är av."),
+        HostState::Off => println!("Datorn svarar inte och ser ut att vara av."),
         HostState::Unknown(why) => println!("Får ingen kontakt: {why}."),
     }
     if !interactive() {
@@ -165,19 +193,19 @@ fn make_ready(secrets: &Secrets, link: &Link) -> Result<bool> {
     }
     let Some(config) = Config::load(secrets)? else {
         println!("Starta datorn själv, eller ställ in SwitchBot med: vrcu-power configure");
-        return Ok(wait(link));
+        return Ok(wait(route));
     };
-    let agreed = if state == HostState::Off {
-        yes("Ska SwitchBot starta den? [j/n] ")?
+    println!("Om datorn ändå är på kan ett tryck på startknappen stänga av den.");
+    let agreed = yes(if state == HostState::Off {
+        "Ska SwitchBot starta den? [j/n] "
     } else {
-        println!("Om datorn är på kan ett tryck på startknappen stänga av den.");
-        yes("Har du sett att den är av, och ska SwitchBot starta den? [j/n] ")?
-    };
+        "Har du sett att den är av, och ska SwitchBot starta den? [j/n] "
+    })?;
     if !agreed {
         return Ok(false);
     }
     // Some time may have passed since the question, so look again.
-    let state = match link.check() {
+    let state = match route.check() {
         HostState::Ready => return Ok(true),
         HostState::Unknown(_) => HostState::Off,
         state => state,
@@ -187,12 +215,12 @@ fn make_ready(secrets: &Secrets, link: &Link) -> Result<bool> {
         Ok(()) => println!("Boten tryckte på startknappen."),
         Err(e) => println!("Tryckte inte: {e}."),
     }
-    Ok(wait(link))
+    Ok(wait(route))
 }
 
-fn wait(link: &Link) -> bool {
+fn wait(route: &Route) -> bool {
     let live = io::stdout().is_terminal();
-    let ready = host::wait_until_ready(link, power::BOOT_TIME, |passed| {
+    let ready = route.wait_until_ready(power::BOOT_TIME, |passed| {
         if live {
             print!("\rVäntar på datorn, {} s ", passed.as_secs());
             let _ = io::stdout().flush();
@@ -209,39 +237,87 @@ fn wait(link: &Link) -> bool {
     ready
 }
 
-fn pair_with(secrets: &Secrets, host: Option<String>, pin: Option<String>) -> Result<PairedHost> {
-    let ask = |prompt: &str, missing: &'static str| {
-        if interactive() {
-            line(prompt)
-        } else {
-            Err(anyhow::anyhow!(missing))
-        }
-    };
-    let address = match host {
-        Some(address) => address,
-        None => ask("Datorns adress: ", "ange datorns adress med --host")?,
-    };
-    let pin = match pin {
+fn pair_with(secrets: &Secrets, runtime: &Runtime, pair: Pair) -> Result<PairedHost> {
+    let code = match pair.pin {
         Some(pin) => pin,
-        None => ask("Koden som visas i datorns app: ", "ange koden med --pin")?,
+        None if interactive() => line("Koden som visas i datorns app: ")?,
+        None => bail!("ange koden med --pin"),
     };
-    let link = Link::Address(address);
-    let (token, cert_sha256) = runtime()?.block_on(async {
-        let route = link::open(&link).await?;
-        Control::connect(route.control, None)
-            .await?
-            .pair(pin.trim(), &computer_name())
-            .await
-    })?;
-    let paired = PairedHost {
-        link,
-        token,
-        cert_sha256,
-        sunshine_ports: vec![],
+    let paired = match pair.host {
+        Some(address) => runtime.block_on(pair_by_address(address, &code))?,
+        None => {
+            let place = match pair.server {
+                Some(server) => server,
+                None => find_host(runtime)?,
+            };
+            runtime.block_on(pair_by_code(&place, &code))?
+        }
     };
     paired.save(secrets)?;
     println!("Parkopplad.");
     Ok(paired)
+}
+
+/// Forgets the host, and the key that this device was known by.
+fn unpair(secrets: &Secrets) -> Result<()> {
+    PairedHost::forget(secrets)?;
+    match std::fs::remove_file(link_dir()?.join("link.json")) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
+/// Looks for the host on this network. Asks for the server only when that is not enough.
+fn find_host(runtime: &Runtime) -> Result<String> {
+    println!("Letar efter datorn på nätverket.");
+    let mut found = runtime.block_on(vrcu_link::discover(&link_dir()?, Duration::from_secs(3)))?;
+    match found.len() {
+        1 => {
+            let host = found.remove(0);
+            println!("Hittade {}.", host.name);
+            Ok(host.id.to_string())
+        }
+        _ if interactive() => line("Serverns adress, som visas bredvid koden: "),
+        0 => bail!("hittar inte datorn på det här nätverket, ange servern med --server"),
+        _ => bail!("det finns flera datorer på nätverket, ange servern med --server"),
+    }
+}
+
+/// Pairs over the peer-to-peer connection. The code has already proven who the host is.
+async fn pair_by_code(place: &str, code: &str) -> Result<PairedHost> {
+    #[derive(serde::Deserialize)]
+    struct Extra {
+        token: String,
+        cert_sha256: String,
+    }
+    let paired = vrcu_link::pair(&link_dir()?, &computer_name(), place, code)
+        .await
+        .context("kunde inte parkoppla")?;
+    let extra: Extra = serde_json::from_value(paired.extra)
+        .map_err(|_| anyhow::anyhow!("datorns app är för gammal, uppdatera den"))?;
+    Ok(PairedHost {
+        link: Link::Peer(paired.id.to_string()),
+        token: extra.token,
+        cert_sha256: extra.cert_sha256,
+        sunshine_ports: vec![],
+    })
+}
+
+async fn pair_by_address(address: String, code: &str) -> Result<PairedHost> {
+    let (name, port) = split_host(&address);
+    let connect = tokio::net::TcpStream::connect((name.as_str(), port));
+    let stream = tokio::time::timeout(Duration::from_secs(5), connect)
+        .await
+        .context("datorn svarar inte")?
+        .context("kan inte ansluta till datorn")?;
+    let control = Control::connect(stream, None).await?;
+    let (token, cert_sha256) = control.pair(code.trim(), &computer_name()).await?;
+    Ok(PairedHost {
+        link: Link::Address(address),
+        token,
+        cert_sha256,
+        sunshine_ports: vec![],
+    })
 }
 
 struct Screen {
@@ -278,7 +354,7 @@ impl Observer for Screen {
     }
 }
 
-fn runtime() -> Result<tokio::runtime::Runtime> {
+fn runtime() -> Result<Runtime> {
     Ok(tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

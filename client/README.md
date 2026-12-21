@@ -14,10 +14,12 @@ Klienten fungerar på Linux. Windows stöds inte än.
 1. Installera det som behövs. På Arch: `libinput`, `systemd-libs` och `moonlight-qt`. För att bygga behövs också `rust` och `pkgconf`.
 2. Ge dig själv rätt att läsa mus och tangentbord: `sudo usermod -aG input $USER`. Logga sedan ut och in. Alla program du kör får då samma rätt.
 3. Bygg: `cargo build --release` i den här mappen.
-4. Parkoppla: `vrcu-client pair --host <adress>`. Skriv koden som visas i datorns app.
+4. Parkoppla: `vrcu-client pair`. Skriv den tiosiffriga koden som visas i datorns app. På ett annat nätverk än datorn anger du också serverns adress, som visas bredvid koden.
 5. Starta med något av kommandona ovan. Kör klienten i en terminal.
 
 Vill du kunna starta datorn med SwitchBot, kör `vrcu-power configure` (finns i `shared/switchbot`).
+
+Efter parkopplingen fungerar allt från vilket nätverk som helst, och datorns eller klientens IP-adress får ändras. Bakom det ligger biblioteket i `shared/link` och vår egen server i `server`.
 
 ## Kortkommandon
 
@@ -39,6 +41,10 @@ Klienten skickar alltid musens rörelser som relativa och utan egen acceleration
 - `--bitrate 80000` ger högre bildkvalitet på ett snabbt nätverk.
 - `--moonlight-arg=--no-vsync` skickar ett val vidare till Moonlight. Just det valet sänker fördröjningen, men bilden kan rivas.
 - Ljudet kommer från datorns huvudskärm, så det hörs bara när den visas.
+
+## Test utan server
+
+`--host <adress>` går direkt till en adress. Då måste värdappen startas med `--listen 0.0.0.0:47800`, och koden är de sex sista siffrorna.
 
 ## Slutkoder
 

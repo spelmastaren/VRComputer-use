@@ -22,7 +22,8 @@ pub enum HostState {
     Ready,
     /// The PC is on, but the host app does not answer. Pressing could shut the PC down.
     OnWithoutApp,
-    /// The PC is off, as far as can be told from here.
+    /// The PC is off, as far as can be told from here. It can still be on with its internet down
+    /// or without the host app, so a person must agree before a press.
     Off,
     /// Cannot tell: this device has no network, or the host may have got a new address.
     Unknown(String),
@@ -34,17 +35,8 @@ pub enum HostState {
 pub enum Link {
     /// `name`, `name:port` or an IP address, given by hand.
     Address(String),
-}
-
-impl Link {
-    pub fn check(&self) -> HostState {
-        match self {
-            Link::Address(address) => {
-                let (name, port) = split_host(address);
-                check_ports(&name, port, SIGN_OF_LIFE_PORTS, CHECK_TIMEOUT)
-            }
-        }
-    }
+    /// The host's permanent key. Works from any network.
+    Peer(String),
 }
 
 const PAIRED_HOST: &str = "host";
@@ -108,7 +100,12 @@ pub fn split_host(input: &str) -> (String, u16) {
     (input.to_string(), CONTROL_PORT)
 }
 
-fn check_ports(host: &str, control: u16, others: &[u16], timeout: Duration) -> HostState {
+pub(crate) fn check_ports(
+    host: &str,
+    control: u16,
+    others: &[u16],
+    timeout: Duration,
+) -> HostState {
     let addresses: Vec<SocketAddr> = match (host, control).to_socket_addrs() {
         Ok(found) => found.collect(),
         Err(e) => return HostState::Unknown(format!("hittar inte adressen {host}: {e}")),
@@ -171,21 +168,6 @@ fn probe(address: &SocketAddr, timeout: Duration) -> Probe {
             }
             _ => Probe::LocalFault(e.to_string()),
         },
-    }
-}
-
-/// Waits until the host app answers. Calls `tick` with the elapsed time before each attempt.
-pub fn wait_until_ready(link: &Link, limit: Duration, mut tick: impl FnMut(Duration)) -> bool {
-    let start = Instant::now();
-    loop {
-        tick(start.elapsed());
-        if link.check() == HostState::Ready {
-            return true;
-        }
-        if start.elapsed() >= limit {
-            return false;
-        }
-        thread::sleep(Duration::from_secs(1));
     }
 }
 

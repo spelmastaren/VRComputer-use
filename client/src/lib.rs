@@ -7,7 +7,6 @@ pub mod capture;
 pub mod control;
 pub mod engine;
 pub mod keymap;
-pub mod link;
 pub mod protocol;
 pub mod session;
 pub mod video;

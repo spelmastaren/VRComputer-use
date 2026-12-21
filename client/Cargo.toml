@@ -19,6 +19,7 @@ socket2 = "0.6"
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-rustls = "0.26"
 tokio-tungstenite = "0.30"
+vrcu-link = { path = "../shared/link" }
 vrcu-switchbot = { path = "../shared/switchbot" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -28,3 +29,4 @@ libc = "0.2"
 [dev-dependencies]
 rcgen = "0.14"
 tempfile = "3"
+vrcu-server = { path = "../server" }

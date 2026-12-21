@@ -1,17 +1,19 @@
 //! Keeps the client connected and ties input, control channel and video together.
 
 use crate::capture::{self, Capture, Command};
+use crate::control;
 use crate::control::{Control, Refused, Sender};
 use crate::engine::{coalesce, Action, Engine};
 use crate::protocol::{FromHost, ToHost};
 use crate::video::{self, Video};
-use crate::{control, link};
 use anyhow::{anyhow, Result};
 use std::future::Future;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::time::{interval, sleep, timeout, MissedTickBehavior};
 use vrcu_switchbot::host::PairedHost;
+use vrcu_switchbot::route::Route;
 
 const SILENCE_LIMIT: Duration = Duration::from_secs(5);
 /// How long to look for a host that has disappeared.
@@ -27,7 +29,8 @@ pub enum Exit {
 
 pub struct Settings {
     pub host: PairedHost,
-    /// Set in direct mode. `host` in it is filled in when connected.
+    pub route: Arc<Route>,
+    /// Set in direct mode. `host` in it is filled in from the route.
     pub video: Option<video::Options>,
 }
 
@@ -46,6 +49,7 @@ enum End {
 
 struct Session<'a> {
     host: PairedHost,
+    route: Arc<Route>,
     video_options: Option<video::Options>,
     video: Option<Video>,
     video_events: UnboundedReceiver<video::Event>,
@@ -71,6 +75,7 @@ pub async fn run(
     let (video_events_tx, video_events) = mpsc::unbounded_channel();
     let mut session = Session {
         host: settings.host,
+        route: settings.route,
         video_options: settings.video,
         video: None,
         video_events,
@@ -97,14 +102,14 @@ impl Session<'_> {
     async fn stay_connected(&mut self, out_rx: &mut UnboundedReceiver<ToHost>) -> Result<Exit> {
         let mut lost = Instant::now();
         loop {
-            let host = self.host.clone();
+            let (host, route) = (self.host.clone(), self.route.clone());
             let connected = tokio::select! {
-                connected = connect(&host) => connected,
+                connected = connect(&host, &route) => connected,
                 () = self.wait_for_quit() => return Ok(Exit::Quit),
             };
             let error = match connected {
-                Ok((control, video_host)) => {
-                    let end = self.connected(control, video_host, out_rx).await;
+                Ok(control) => {
+                    let end = self.connected(control, out_rx).await;
                     self.ungrab();
                     lost = Instant::now();
                     match end {
@@ -148,12 +153,7 @@ impl Session<'_> {
         // The input thread is gone. Without it there is no session.
     }
 
-    async fn connected(
-        &mut self,
-        control: Control,
-        video_host: String,
-        out_rx: &mut UnboundedReceiver<ToHost>,
-    ) -> End {
+    async fn connected(&mut self, control: Control, out_rx: &mut UnboundedReceiver<ToHost>) -> End {
         let Control {
             mut sender,
             mut receiver,
@@ -189,7 +189,7 @@ impl Session<'_> {
                                         self.command(Command::Grab);
                                     }
                                 }
-                                self.show(monitors, &video_host).await;
+                                self.show(monitors).await;
                             }
                             Ok(FromHost::Pointer { locked }) => self.locked = locked,
                             Ok(FromHost::Pong { t }) => self.observer.latency(
@@ -267,13 +267,19 @@ impl Session<'_> {
         false
     }
 
-    async fn show(&mut self, monitors: Vec<crate::protocol::Monitor>, video_host: &str) {
+    async fn show(&mut self, monitors: Vec<crate::protocol::Monitor>) {
         let Some(options) = &self.video_options else {
             return;
         };
+        for monitor in &monitors {
+            if let Err(e) = self.route.open_video(monitor.sunshine_port).await {
+                self.observer
+                    .say(&format!("Skärm {}: {e:#}.", monitor.name));
+            }
+        }
         let video = self.video.get_or_insert_with(|| {
             let options = video::Options {
-                host: video_host.to_string(),
+                host: self.route.video_host(),
                 ..options.clone()
             };
             Video::new(
@@ -325,11 +331,11 @@ impl Session<'_> {
     }
 }
 
-async fn connect(host: &PairedHost) -> Result<(Control, String)> {
-    let route = link::open(&host.link).await?;
-    let mut control = control::Control::connect(route.control, Some(&host.cert_sha256)).await?;
+async fn connect(host: &PairedHost, route: &Route) -> Result<Control> {
+    let mut control =
+        control::Control::connect(route.control().await?, Some(&host.cert_sha256)).await?;
     control.hello(&host.token).await?;
-    Ok((control, route.video_host))
+    Ok(control)
 }
 
 /// Sends until the connection breaks.

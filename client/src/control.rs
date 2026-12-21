@@ -64,6 +64,11 @@ pub struct Receiver(SplitStream<Socket>);
 impl Control {
     /// Connects. With `pinned`, any other certificate than that one is refused.
     pub async fn connect(stream: TcpStream, pinned: Option<&str>) -> Result<Self> {
+        // Small messages must leave at once.
+        stream.set_nodelay(true)?;
+        // Little room in the kernel's queue: on a slow network, waiting mouse movements should
+        // stay with us, where they are joined, and not line up as delay.
+        socket2::SockRef::from(&stream).set_send_buffer_size(16 * 1024)?;
         let provider = Arc::new(aws_lc_rs::default_provider());
         let verifier = Arc::new(Pin {
             expected: pinned.map(str::to_ascii_lowercase),

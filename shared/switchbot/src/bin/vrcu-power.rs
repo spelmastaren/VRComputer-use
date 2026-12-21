@@ -7,8 +7,9 @@ use clap::{Parser, Subcommand};
 use std::io::{self, BufRead, IsTerminal, Read, Write};
 use std::process::ExitCode;
 use std::time::Duration;
-use vrcu_switchbot::host::{self, HostState, Link, PairedHost};
+use vrcu_switchbot::host::{HostState, Link, PairedHost};
 use vrcu_switchbot::power::{self, Config, PressError, PressLog};
+use vrcu_switchbot::route::{link_dir, Route};
 use vrcu_switchbot::secrets::{Location, Secrets};
 use vrcu_switchbot::switchbot::{Client, Credentials};
 
@@ -82,18 +83,29 @@ fn run(command: Command) -> Result<u8> {
             }
         }
     };
-    match command {
-        Command::Press { assume_off, .. } => press(&secrets, &link, assume_off),
+    if matches!(command, Command::Press { .. }) && Config::load(&secrets)?.is_none() {
+        eprintln!("SwitchBot är inte inställt. Kör: vrcu-power configure");
+        return Ok(NOT_CONFIGURED);
+    }
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    let route = Route::open(&link, &link_dir()?, "vrcu-power", runtime.handle())?;
+    let result = match command {
+        Command::Press { assume_off, .. } => press(&secrets, &route, assume_off),
         Command::Wait { timeout, .. } => {
-            let ready = host::wait_until_ready(&link, Duration::from_secs(timeout), |_| {});
+            let ready = route.wait_until_ready(Duration::from_secs(timeout), |_| {});
             Ok(report(if ready {
                 HostState::Ready
             } else {
-                link.check()
+                route.check()
             }))
         }
-        _ => Ok(report(link.check())),
-    }
+        _ => Ok(report(route.check())),
+    };
+    route.close();
+    result
 }
 
 fn report(state: HostState) -> u8 {
@@ -103,7 +115,7 @@ fn report(state: HostState) -> u8 {
             0
         }
         HostState::Off => {
-            println!("Datorn är av.");
+            println!("Datorn svarar inte och ser ut att vara av.");
             OFF
         }
         HostState::OnWithoutApp => {
@@ -117,13 +129,13 @@ fn report(state: HostState) -> u8 {
     }
 }
 
-fn press(secrets: &Secrets, link: &Link, assume_off: bool) -> Result<u8> {
+fn press(secrets: &Secrets, route: &Route, assume_off: bool) -> Result<u8> {
     let Some(config) = Config::load(secrets)? else {
         eprintln!("SwitchBot är inte inställt. Kör: vrcu-power configure");
         return Ok(NOT_CONFIGURED);
     };
     let client = Client::new(config.credentials);
-    let state = match link.check() {
+    let state = match route.check() {
         HostState::Unknown(_) if assume_off => HostState::Off,
         state => state,
     };
