@@ -28,6 +28,7 @@ jobs:
             target/release/vrcu-host-ui.exe
       - name: Install Sunshine
         run: |
+          gh release view --repo LizardByte/Sunshine --json tagName,assets --jq '.tagName, .assets[].name'
           gh release download --repo LizardByte/Sunshine --pattern '*Windows*AMD64*installer.exe' --dir sunshine
           $setup = (Get-ChildItem sunshine)[0].FullName
           Start-Process $setup -ArgumentList '/S', '/quiet', '/norestart' -Wait
