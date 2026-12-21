@@ -1,0 +1,17 @@
+services:
+  vrcu-server:
+    build: .
+    restart: unless-stopped
+    # The server must see each device's real address to help it connect directly, so it shares
+    # the computer's network instead of sitting behind Docker's own address translation.
+    network_mode: host
+    environment:
+      VRCU_ADDRESS: ${VRCU_ADDRESS:?Set VRCU_ADDRESS in .env to the domain name or public IP address}
+      VRCU_PORT: ${VRCU_PORT:-7842}
+    volumes:
+      - data:/data
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+volumes:
+  data:

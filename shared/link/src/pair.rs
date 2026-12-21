@@ -17,7 +17,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::Sha256;
 use spake2::{Ed25519Group, Identity, Password, Spake2};
 
-use crate::state::Relay;
+use crate::server::Server;
 
 pub const ALPN: &[u8] = b"vrcu-pair/1";
 const VALID_FOR: Duration = Duration::from_secs(120);
@@ -48,10 +48,14 @@ impl Window {
         &self.pin
     }
 
+    pub fn is_open(&self) -> bool {
+        self.attempts_left > 0 && Instant::now() <= self.expires
+    }
+
     /// Uses up one attempt before anything is sent, so parallel guesses cannot exceed the limit.
     pub fn take_attempt(slot: &mut Option<Window>) -> Option<(String, serde_json::Value)> {
         let window = slot.as_mut()?;
-        if window.attempts_left == 0 || Instant::now() > window.expires {
+        if !window.is_open() {
             *slot = None;
             return None;
         }
@@ -80,7 +84,7 @@ struct Confirm {
 struct Welcome {
     mac: Vec<u8>,
     name: String,
-    relay: Option<Relay>,
+    server: Option<Server>,
     extra: serde_json::Value,
 }
 
@@ -89,7 +93,7 @@ pub struct Paired {
     pub id: EndpointId,
     pub name: String,
     #[serde(skip)]
-    pub relay: Option<Relay>,
+    pub server: Option<Server>,
     pub extra: serde_json::Value,
 }
 
@@ -125,7 +129,7 @@ pub async fn join(conn: &Connection, me: EndpointId, name: &str, pin: &str) -> R
     mac(&key, b"host").verify_slice(&welcome.mac).ok().context("wrong PIN")?;
     // Tells the host that the pairing is stored on this side too.
     tx.finish().ok();
-    Ok(Paired { id: host, name: welcome.name, relay: welcome.relay, extra: welcome.extra })
+    Ok(Paired { id: host, name: welcome.name, server: welcome.server, extra: welcome.extra })
 }
 
 /// Host side. Returns the name of the new device when it proved that it knows the PIN.
@@ -133,7 +137,7 @@ pub async fn welcome(
     conn: &Connection,
     me: EndpointId,
     name: &str,
-    relay: Option<Relay>,
+    server: Option<Server>,
     (pin, extra): (String, serde_json::Value),
 ) -> Result<String> {
     let (mut tx, mut rx) = timeout(async { Ok(conn.accept_bi().await?) }).await?;
@@ -146,7 +150,7 @@ pub async fn welcome(
         bail!("wrong PIN");
     }
     let mac = mac(&key, b"host").finalize().into_bytes().to_vec();
-    send(&mut tx, &Welcome { mac, name: name.into(), relay, extra }).await?;
+    send(&mut tx, &Welcome { mac, name: name.into(), server, extra }).await?;
     tx.finish().ok();
     timeout(async { Ok(rx.read_to_end(0).await?) }).await?;
     Ok(hello.name.chars().filter(|c| !c.is_control()).take(64).collect())

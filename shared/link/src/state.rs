@@ -10,24 +10,7 @@ use anyhow::{Context, Result};
 use iroh::{EndpointId, SecretKey};
 use serde::{Deserialize, Serialize};
 
-use crate::server::Setup;
-
-/// How to reach the server that helps two devices find each other. See `server/README.md`.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct Relay {
-    #[serde(alias = "relay_url")]
-    pub url: String,
-    /// UDP port that tells a device which address it has on the internet.
-    #[serde(default = "default_discovery_port")]
-    pub discovery_port: u16,
-    /// The only certificate authority to trust for this server.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ca_pem: Option<String>,
-}
-
-fn default_discovery_port() -> u16 {
-    7842
-}
+use crate::server::{Server, Setup};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Peer {
@@ -43,8 +26,8 @@ pub struct Peer {
 pub struct State {
     secret: String,
     #[serde(default)]
-    pub relay: Option<Relay>,
-    /// Only on the host: the right to open pairing windows and to list devices on the server.
+    pub server: Option<Server>,
+    /// Only on the host: the right to register with the server and to open pairing windows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup: Option<Setup>,
     #[serde(default)]
@@ -70,7 +53,7 @@ impl State {
                 fs::create_dir_all(dir)?;
                 let state = State {
                     secret: hex(&SecretKey::generate().to_bytes()),
-                    relay: None,
+                    server: None,
                     setup: None,
                     peers: vec![],
                     path,
@@ -114,7 +97,7 @@ impl State {
 impl State {
     /// Uses the server that this setup code belongs to, or none.
     pub fn use_server(&mut self, setup: Option<Setup>) -> Result<()> {
-        self.relay = setup.as_ref().map(Setup::relay);
+        self.server = setup.as_ref().map(|s| s.server.clone());
         self.setup = setup;
         self.save()
     }
