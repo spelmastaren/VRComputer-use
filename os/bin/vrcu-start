@@ -1,0 +1,9 @@
+#!/usr/bin/python3 -I
+import sys
+
+sys.path.insert(0, "/usr/lib/vrcu")
+
+from vrcu_start.backend import Backend
+from vrcu_start.ui import main
+
+sys.exit(main(Backend()))

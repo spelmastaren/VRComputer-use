@@ -1,0 +1,58 @@
+# Arch-systemet
+
+Ett USB-minne som startar en dator direkt in i anslutningen till värddatorn:
+
+1. **Logga in.** Första gången väljer du ett lösenord.
+2. **Nätverk.** Välj wifi. Hoppas över om en kabel eller ett sparat nätverk redan fungerar.
+3. **Läge.** Tillsammans med VR, eller direktanslutning.
+4. **Datorn.** Systemet kollar om värddatorn är på. Är den av visas *Starta datorn*, som trycker en
+   gång med SwitchBot och sedan väntar i upp till tre minuter.
+5. **Anslut.** Klientappen öppnas. När du kopplar från kommer du tillbaka till lägesvalet.
+
+Datorns egen hårddisk används aldrig.
+
+## Var uppgifterna finns
+
+Vid första starten skapas en LUKS-krypterad partition, `vrcu-data`, på det lediga utrymmet på samma
+USB-minne. Inloggningslösenordet låser upp den. Där sparas wifi-lösenord, SwitchBot-uppgifter och
+klientappens nycklar. Inget av det finns i repot eller i avbilden. Ett glömt lösenord kan inte
+återställas, bara ersättas, och då raderas uppgifterna. Att skriva en ny avbild till minnet kan också
+göra att de försvinner.
+
+## Bygga
+
+På en dator med Docker:
+
+    docker run --rm --privileged -v "$PWD:/src" archlinux:latest /src/os/build.sh
+
+Avbilden hamnar i `os/out/`. GitHub bygger den också för varje pull request och startar den i en
+virtuell dator (`.github/workflows/os-image.yml`). Där ligger den som filen `vrcu-os`.
+
+Klientappen och `vrcu-power` byggs in när både `client/` och `shared/switchbot/` finns i repot. Till
+dess används ersättare från `placeholder/`, och skärmarna visar att det är en testversion.
+
+## Prova på riktig hårdvara
+
+1. Skriv `.iso`-filen till ett USB-minne på minst 8 GB med Rufus (välj **DD-läge**), balenaEtcher
+   eller `dd`. Minnet raderas.
+2. Stäng av Secure Boot i datorns BIOS och starta från USB-minnet. Datorn måste ha UEFI.
+3. Välj lösenord, anslut till wifi och starta om. Kontrollera att lösenordet och nätverket finns kvar.
+
+## Begränsningar
+
+- Wifi med användarnamn (802.1X, till exempel eduroam), WEP, dolda nätverk och inloggningssidor på
+  hotell stöds inte.
+- Nvidia-kort använder den öppna drivrutinen nouveau, så videoavkodningen kan bli långsam.
+
+## Delar
+
+| Fil | Uppgift |
+|---|---|
+| `app/vrcu_start/flow.py` | Ordningen på skärmarna och regeln om ett enda tryck |
+| `app/vrcu_start/backend.py` | Kommandon till systemet, klienten och `vrcu-power` |
+| `app/vrcu_start/ui.py` | Skärmarna (GTK 4) |
+| `bin/vrcu-helper` | Det enda som körs som root: kryptering och wifi |
+| `profile/` | archiso-profilen |
+
+Tester: `python3 -m pytest os/tests`. Bilder av alla skärmar: `os/tests/screens.sh <mapp>`. Hela
+avbilden i en virtuell dator: `os/tests/vm.py <avbild.iso> <mapp>`.

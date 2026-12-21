@@ -1,0 +1,1 @@
+vr ALL=(root) NOPASSWD: /usr/local/bin/vrcu-helper

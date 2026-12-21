@@ -1,0 +1,89 @@
+import json
+import subprocess
+
+import pytest
+
+from vrcu_start import backend as module
+from vrcu_start.backend import Backend, BackendError, Host, Press, parse_wifi_list
+
+
+def test_wifi_list_handles_colons_duplicates_and_hidden_networks():
+    output = " :Kaf\u00e9\\: 5G:40:WPA2\n :Hemma:50:WPA2 WPA3\n*:Hemma:30:WPA2\n : :9:\n ::99:WPA2\n"
+    output += " :\u00d6ppet:70:\n"
+    networks = parse_wifi_list(output)
+    assert [(w.ssid, w.signal, w.active) for w in networks] == [
+        ("Hemma", 30, True), ("\u00d6ppet", 70, False), ("Kaf\u00e9: 5G", 40, False), (" ", 9, False)]
+    assert networks[1].is_open
+
+
+@pytest.fixture
+def commands(monkeypatch):
+    """Record every command and answer with a chosen exit code."""
+    calls = []
+    answer = {"code": 0, "stdout": "yes", "stderr": ""}
+
+    def run(args, **kwargs):
+        calls.append((args, kwargs))
+        if isinstance(answer["code"], Exception):
+            raise answer["code"]
+        return subprocess.CompletedProcess(args, answer["code"], answer["stdout"], answer["stderr"])
+
+    monkeypatch.setattr(module.subprocess, "run", run)
+    return calls, answer
+
+
+@pytest.mark.parametrize("code, host", [
+    (0, Host.ANSWERS), (1, Host.OFF), (3, Host.ON_WITHOUT_APP), (4, Host.UNKNOWN),
+    (10, Host.NOT_PAIRED), (77, Host.UNKNOWN), (OSError("saknas"), Host.UNKNOWN),
+    (subprocess.TimeoutExpired("x", 1), Host.UNKNOWN),
+])
+def test_only_exit_code_1_means_off(commands, tmp_path, code, host):
+    commands[1]["code"] = code
+    assert Backend(tmp_path).check_host() is host
+
+
+@pytest.mark.parametrize("code, outcome", [
+    (0, Press.OK), (2, Press.NOT_CONFIGURED), (5, Press.REFUSED), (10, Press.NOT_PAIRED),
+    (1, Press.FAILED), (101, Press.FAILED),
+])
+def test_press_exit_codes(commands, tmp_path, monkeypatch, code, outcome):
+    monkeypatch.setattr(Backend, "_wait_for_clock", lambda self: None)
+    commands[1].update(code=code, stderr="varning\nskäl\n")
+    result = Backend(tmp_path).press_power()
+    assert (result.outcome, result.message) == (outcome, "skäl")
+
+
+def test_secrets_never_become_arguments(commands, tmp_path):
+    calls, answer = commands
+    answer["stdout"] = "{}"
+    backend = Backend(tmp_path)
+    backend.login("hemligt-1")
+    backend.create_login("hemligt-1")
+    backend.wifi_connect(module.Wifi("Hemma", 1, "WPA2"), "hemligt-1")
+    backend.configure_switchbot("hemligt-1", "hemligt-1", "id")
+    assert len(calls) == 4
+    for args, kwargs in calls:
+        assert "hemligt" not in " ".join(args)
+        assert "hemligt-1" in kwargs["input"]
+
+
+def test_helper_error_text_reaches_the_user(commands, tmp_path):
+    commands[1].update(code=1, stdout=json.dumps({"error": "Fel lösenord."}))
+    with pytest.raises(BackendError, match="Fel lösenord"):
+        Backend(tmp_path).login("x")
+
+
+def test_settings_survive_a_new_backend_and_a_broken_file(tmp_path):
+    Backend(tmp_path).save_setting("last_mode", "direct")
+    assert Backend(tmp_path).setting("last_mode") == "direct"
+    Backend(tmp_path)._settings_file.write_text("{trasig")
+    assert Backend(tmp_path).setting("last_mode") == ""
+
+
+def test_client_runs_with_encrypted_storage_and_reports_its_last_line(tmp_path, monkeypatch):
+    program = tmp_path / "vrcu-client"
+    program.write_text('#!/bin/sh\necho "$@"\necho "$XDG_CONFIG_HOME" >&2\nexit 7\n')
+    program.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+    assert Backend(tmp_path / "u").run_client("vr") == (7, str(tmp_path / "u" / "config"))
+    assert (tmp_path / "u/state/vrcu-client.log").read_text().startswith("--mode vr\n")

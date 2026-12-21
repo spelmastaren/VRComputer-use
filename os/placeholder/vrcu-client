@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stand-in until client/ is in the repository.
+echo "Klientappen ingår inte i den här testversionen." >&2
+exit 3
