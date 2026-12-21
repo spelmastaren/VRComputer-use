@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import time
 from dataclasses import dataclass
 from enum import Enum
@@ -184,11 +185,15 @@ class Backend:
         return self._settings().get(name, "")
 
     def save_setting(self, name: str, value: str) -> None:
+        """Remember a choice. Only a convenience, so a full disk must not stop the user."""
         settings = self._settings() | {name: value}
-        self._settings_file.parent.mkdir(parents=True, exist_ok=True)
         temporary = self._settings_file.with_suffix(".new")
-        temporary.write_text(json.dumps(settings))
-        temporary.replace(self._settings_file)
+        try:
+            self._settings_file.parent.mkdir(parents=True, exist_ok=True)
+            temporary.write_text(json.dumps(settings))
+            temporary.replace(self._settings_file)
+        except OSError as error:
+            print(f"Inställningen {name} sparades inte: {error}", file=sys.stderr)
 
     # Host. The commands belong to client/ and shared/switchbot/.
 

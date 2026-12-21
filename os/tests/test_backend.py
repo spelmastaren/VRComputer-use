@@ -90,3 +90,8 @@ def test_client_runs_with_encrypted_storage_and_reports_its_last_line(tmp_path, 
     monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
     assert Backend(tmp_path / "u").run_client("vr") == (7, str(tmp_path / "u" / "config"))
     assert (tmp_path / "u/state/vrcu-client.log").read_text().startswith("--mode vr\n")
+
+
+def test_a_setting_that_cannot_be_saved_does_not_stop_the_user(tmp_path):
+    (tmp_path / "config").write_text("a file where a folder should be")
+    Backend(tmp_path).save_setting("last_mode", "vr")
