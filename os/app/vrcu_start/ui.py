@@ -42,7 +42,7 @@ button.danger:hover { background: #d64f4a; }
 button:disabled { opacity: 0.5; }
 button.choice { padding: 18px 20px; }
 button.quiet { background: transparent; border-color: transparent; color: #b4bac2; }
-button:focus-visible, entry:focus-within, passwordentry:focus-within
+button:focus, entry:focus-within, passwordentry:focus-within
        { outline: 3px solid #8fb4ff; outline-offset: 2px; }
 .choice-title { font-size: 20px; font-weight: 600; }
 """

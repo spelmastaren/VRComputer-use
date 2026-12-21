@@ -32,9 +32,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-system-gui ovmf
           sudo /usr/bin/python3 os/tests/vm.py os/out/*.iso os/out/pictures
-      - name: TEMP pictures in log
-        if: always()
-        run: for f in os/out/pictures/*.png; do echo "PIC $f"; base64 -w0 "$f"; echo; done
       - uses: actions/upload-artifact@v5
         if: always()
         with:
