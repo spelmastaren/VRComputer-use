@@ -134,6 +134,7 @@ class Flow:
     def cancel(self) -> None:
         """Stop the running start or wait. A new one is not affected."""
         self.attempt += 1
+        self.backend.stop_check()
 
     def connect(self) -> Screen:
         code, message = self.backend.run_client(self.mode.value)

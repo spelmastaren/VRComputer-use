@@ -327,7 +327,8 @@ class Window(Gtk.ApplicationWindow):
         widgets.get(self.backend.setting("last_mode"), widgets["vr"]).grab_focus()
 
     def _show_checking(self) -> None:
-        self.start_page(Screen.CHECKING, "Kollar om datorn är på")
+        self.start_page(Screen.CHECKING, "Kollar om datorn är på",
+                        "Är den avstängd tar det omkring 20 sekunder att vara säker.")
         self.add_spinner()
         self.work(self.flow.check, self.show_screen)
 
@@ -336,22 +337,24 @@ class Window(Gtk.ApplicationWindow):
             Screen.PAIR, "Para ihop med datorn",
             "Det här görs bara en gång. Datorn måste vara på. Öppna värdappen där och skriv in "
             "koden som den visar.")
-        code = self.add_entry("Kod")
+        code = self.add_entry("Kod, 10 siffror")
+        server = self.add_entry("Serveradress. Behövs bara om datorn är på ett annat nätverk")
 
         def submit():
-            if text := code.get_text().strip():
-                self.work(lambda: self.backend.pair(text),
+            if digits := "".join(code.get_text().split()):
+                address = server.get_text().strip()
+                self.work(lambda: self.backend.pair(digits, address),
                           lambda _: self.show_screen(Screen.CHECKING))
 
         self.add_actions(button("Para ihop", submit, "primary"),
                          button("Tillbaka", self._show_mode, "quiet"))
-        self.form([code], submit)
+        self.form([code, server], submit)
 
     def _show_host_off(self) -> None:
         self._host_page(
             Screen.HOST_OFF, "Datorn verkar vara avstängd",
-            "Den svarar inte. Om du vet att den är på beror det på nätverket, och då ska du inte "
-            "trycka på startknappen: det kan stänga av den.",
+            "Den svarar inte. En dator som är på men saknar internet, eller där värdappen inte är "
+            "igång, ser likadan ut. Då kan ett tryck på startknappen stänga av den.",
             button("Starta datorn", self._show_starting, "primary"),
             button("Kolla igen", self._show_checking))
 

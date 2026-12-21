@@ -8,6 +8,8 @@ Ett USB-minne som startar en dator direkt in i anslutningen till värddatorn:
 4. **Datorn.** Systemet kollar om värddatorn är på. Är den av visas *Starta datorn*, som trycker en
    gång med SwitchBot och sedan väntar i upp till tre minuter. Går det inte att avgöra, vilket är
    vanligt på ett annat nätverk, måste du först bekräfta att datorn är av.
+   Första gången paras datorerna ihop med en kod som värdappen visar. På ett annat nätverk behövs
+   också serveradressen som står bredvid koden.
 5. **Anslut.** Klientappen öppnas. När du kopplar från kommer du tillbaka till lägesvalet.
 
 Datorns egen hårddisk används aldrig.
@@ -29,7 +31,7 @@ På en dator med Docker:
 Avbilden hamnar i `os/out/`. GitHub bygger den också för varje pull request och startar den i en
 virtuell dator (`.github/workflows/os-image.yml`). Där ligger den som filen `vrcu-os`.
 
-Klientappen och `vrcu-power` byggs in när både `client/` och `shared/switchbot/` finns i repot. Till
+Klientappen och `vrcu-power` byggs in när `client/`, `shared/switchbot/` och `shared/link/` finns i repot. Till
 dess används ersättare från `placeholder/`, och skärmarna visar att det är en testversion.
 
 ## Prova på riktig hårdvara

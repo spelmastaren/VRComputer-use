@@ -1,5 +1,7 @@
 import json
 import subprocess
+import threading
+import time
 
 import pytest
 
@@ -32,14 +34,48 @@ def commands(monkeypatch):
     return calls, answer
 
 
+@pytest.fixture
+def program(tmp_path, monkeypatch):
+    """Put a shell script on the PATH in place of a real command."""
+    def install(name, script):
+        path = tmp_path / name
+        path.write_text("#!/bin/sh\n" + script)
+        path.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+    return install
+
+
 @pytest.mark.parametrize("code, host", [
     (0, Host.ANSWERS), (1, Host.OFF), (3, Host.ON_WITHOUT_APP), (4, Host.UNKNOWN),
-    (10, Host.NOT_PAIRED), (77, Host.UNKNOWN), (OSError("saknas"), Host.UNKNOWN),
-    (subprocess.TimeoutExpired("x", 1), Host.UNKNOWN),
+    (10, Host.NOT_PAIRED), (77, Host.UNKNOWN),
 ])
-def test_only_exit_code_1_means_off(commands, tmp_path, code, host):
-    commands[1]["code"] = code
+def test_only_exit_code_1_means_off(program, tmp_path, code, host):
+    program("vrcu-power", f'[ "$*" = check ] && exit {code}\nexit 0\n')
     assert Backend(tmp_path).check_host() is host
+
+
+def test_a_missing_command_does_not_mean_off(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert Backend(tmp_path).check_host() is Host.UNKNOWN
+
+
+def test_a_stopped_check_ends_at_once_and_does_not_mean_off(program, tmp_path):
+    program("vrcu-power", "exec sleep 30\n")
+    backend, answers = Backend(tmp_path), []
+    thread = threading.Thread(target=lambda: answers.append(backend.check_host()))
+    thread.start()
+    while backend.checking is None:
+        time.sleep(0.01)
+    backend.stop_check()
+    thread.join(timeout=5)
+    assert answers == [Host.UNKNOWN]
+
+
+def test_pairing_sends_the_server_only_when_given(commands, tmp_path):
+    Backend(tmp_path).pair("0123456789", "")
+    Backend(tmp_path).pair("0123456789", "server.example:1")
+    assert [args[2:] for args, _ in commands[0]] == [
+        ["--pin", "0123456789"], ["--pin", "0123456789", "--server", "server.example:1"]]
 
 
 @pytest.mark.parametrize("code, outcome", [

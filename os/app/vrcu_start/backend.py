@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from enum import Enum
@@ -107,7 +108,9 @@ def parse_wifi_list(output: str) -> list[Wifi]:
 class Backend:
     def __init__(self, user_data: Path = USER_DATA):
         self.user_data = user_data
-        self.client: subprocess.Popen | None = None
+        self.checking: subprocess.Popen | None = None
+        # vrcu-power and vrcu-client share one key and must not run at once.
+        self.key_in_use = threading.Lock()
 
     @property
     def is_placeholder(self) -> bool:
@@ -206,20 +209,36 @@ class Backend:
         }
 
     def check_host(self) -> Host:
-        try:
-            done = subprocess.run(
-                ["vrcu-power", "check"], env=self._environment(), stdin=subprocess.DEVNULL,
-                capture_output=True, timeout=15, check=False,
-            )
-            return Host(done.returncode)
-        except (subprocess.TimeoutExpired, OSError, ValueError):
-            # Never guess "off": that would offer to press the power button.
-            return Host.UNKNOWN
+        """Quick when the host is on, up to 25 seconds when it is off."""
+        with self.key_in_use:
+            try:
+                self.checking = subprocess.Popen(
+                    ["vrcu-power", "check"], env=self._environment(), stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                )
+                return Host(self.checking.wait(timeout=40))
+            except (subprocess.TimeoutExpired, OSError, ValueError):
+                # Never guess "off": that would offer to press the power button.
+                return Host.UNKNOWN
+            finally:
+                self.stop_check()
+                self.checking = None
 
-    def pair(self, code: str) -> None:
+    def stop_check(self) -> None:
+        """End a running check, so that the next one does not have to wait for it."""
+        checking = self.checking
+        if checking and checking.poll() is None:
+            checking.kill()
+            checking.wait()
+
+    def pair(self, code: str, server: str) -> None:
+        """Without a server the client looks for the host on the local network."""
+        command = ["vrcu-client", "pair", "--pin", code]
+        if server:
+            command += ["--server", server]
         try:
             done = subprocess.run(
-                ["vrcu-client", "pair", "--pin", code], env=self._environment(),
+                command, env=self._environment(),
                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, check=False,
             )
         except (subprocess.TimeoutExpired, OSError) as error:
@@ -241,11 +260,12 @@ class Backend:
     def press_power(self, assume_off: bool = False) -> PressResult:
         self._wait_for_clock()
         try:
-            done = subprocess.run(
-                ["vrcu-power", "press", *(["--assume-off"] if assume_off else [])],
-                env=self._environment(), stdin=subprocess.DEVNULL,
-                capture_output=True, text=True, timeout=30, check=False,
-            )
+            with self.key_in_use:
+                done = subprocess.run(
+                    ["vrcu-power", "press", *(["--assume-off"] if assume_off else [])],
+                    env=self._environment(), stdin=subprocess.DEVNULL,
+                    capture_output=True, text=True, timeout=70, check=False,
+                )
         except subprocess.TimeoutExpired:
             return PressResult(Press.FAILED, (
                 "SwitchBot svarade inte i tid. Knappen kan ändå ha tryckts, "
@@ -271,18 +291,15 @@ class Backend:
         log = self.user_data / "state" / "vrcu-client.log"
         log.parent.mkdir(parents=True, exist_ok=True)
         try:
-            with log.open("w") as output:
-                self.client = subprocess.Popen(
-                    ["vrcu-client", "--mode", mode],
-                    env=self._environment(), stdin=subprocess.DEVNULL,
-                    stdout=output, stderr=subprocess.STDOUT,
-                )
-                code = self.client.wait()
+            with log.open("w") as output, self.key_in_use:
+                code = subprocess.run(
+                    ["vrcu-client", "--mode", mode], env=self._environment(),
+                    stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, check=False,
+                ).returncode
         except OSError as error:
             return 127, str(error)
         finally:
-            self.client = None
-        return code, last_line(log.read_text(errors="replace"), "")
+            return code, last_line(log.read_text(errors="replace"), "")
 
     # Power of this computer
 

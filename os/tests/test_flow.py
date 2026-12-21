@@ -34,6 +34,9 @@ class Fake:
         self.on_check()
         return self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
 
+    def stop_check(self):
+        self.stopped = True
+
     def press_power(self, assume_off=False):
         self.presses += 1
         self.assumed = assume_off
@@ -146,6 +149,7 @@ def test_cancel_ends_the_wait():
     flow = flow_for(backend)
     backend.on_check = flow.cancel
     assert flow.wait_for_host() is Screen.MODE
+    assert backend.stopped
 
 
 def test_client_gets_the_mode_and_its_errors_are_shown():

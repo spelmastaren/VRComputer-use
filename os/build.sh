@@ -21,8 +21,9 @@ install -m 644 "$here"/app/vrcu_start/*.py "$root/usr/lib/vrcu/vrcu_start/"
 install -m 755 "$here"/bin/* "$root/usr/local/bin/"
 
 # The client and the SwitchBot command are built from the repository. Until
-# both exist, stand-ins are used and the startup screens say so.
-if [[ -f $repo/client/Cargo.toml && -f $repo/shared/switchbot/Cargo.toml ]]; then
+# all their parts exist, stand-ins are used and the startup screens say so.
+if [[ -f $repo/client/Cargo.toml && -f $repo/shared/switchbot/Cargo.toml &&
+    -f $repo/shared/link/Cargo.toml ]]; then
     pacman -S --noconfirm --needed rust pkgconf libinput systemd-libs gcc
     for part in client shared/switchbot; do
         CARGO_TARGET_DIR="$work/target" cargo build --release --locked \
