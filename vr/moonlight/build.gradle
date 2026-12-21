@@ -30,7 +30,7 @@ abstract class SetupDeps extends DefaultTask {
 def setupDeps = tasks.register('setupDeps', SetupDeps) {
     url = 'https://github.com/moonlight-stream/moonlight-mobile-deps/releases/download/v1/moonlight-android-deps.zip'
     sha256 = '9e161ba68bc757430a24001cc19c006ffa44e8edffdbfebbcb29872dc600f9e5'
-    outputDir = layout.projectDirectory.dir('libs')
+    outputDir = rootProject.layout.projectDirectory.dir('libs')
 }
 
 tasks.configureEach { task ->

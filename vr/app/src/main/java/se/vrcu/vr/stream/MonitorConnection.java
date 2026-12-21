@@ -43,7 +43,7 @@ final class MonitorConnection implements NvConnectionListener {
     private final AtomicBoolean lost = new AtomicBoolean();
     private NvConnection connection;
     /** Set while Moonlight holds its connection lock for us. Stopping at any other time breaks the next start. */
-    private volatile boolean running;
+    private boolean running;
     private volatile String reason = "";
 
     MonitorConnection(Context context, StreamRequest request, Surface surface, Listener listener) {
@@ -98,16 +98,27 @@ final class MonitorConnection implements NvConnectionListener {
 
     void stop() {
         lost.set(true);
-        if (running) {
+        release();
+    }
+
+    private void release() {
+        synchronized (this) {
+            if (!running) return;
             running = false;
-            connection.stop();
         }
+        connection.stop();
     }
 
     private void lose(String why) { if (lost.compareAndSet(false, true)) listener.onLost(why); }
 
     @Override public void connectionStarted() {
-        running = true;
+        synchronized (this) { running = true; }
+        if (lost.get()) {
+            // Stopped while it was still starting. The lock has to be given back, but not from this thread,
+            // which is inside the call that holds it.
+            new Thread(this::release, "late-stop").start();
+            return;
+        }
         listener.onShowing();
     }
 

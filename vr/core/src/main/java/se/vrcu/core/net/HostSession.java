@@ -27,7 +27,7 @@ public final class HostSession {
         void onConnection(ControlClient connection);
     }
 
-    private static final long START_LIMIT_MS = 3 * 60_000, RETRY_MS = 3_000;
+    private static final long START_LIMIT_MS = 3 * 60_000, RETRY_MS = 1_000;
 
     interface Prober { HostProbe.Result check(HostRoute route); }
     interface Connector { ControlClient connect(HostRoute.Endpoint host, ControlClient.Listener listener); }

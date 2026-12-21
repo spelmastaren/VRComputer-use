@@ -2,6 +2,7 @@ package se.vrcu.vr;
 
 import android.graphics.Canvas;
 import android.os.Handler;
+import android.util.Log;
 import android.view.Surface;
 import java.util.function.Consumer;
 import se.vrcu.core.math.Plate;
@@ -32,11 +33,16 @@ final class PaintedLayer {
     private synchronized void draw() {
         scheduled = false;
         if (closed) return;
-        Canvas canvas = surface.lockHardwareCanvas();
         try {
-            next.accept(canvas);
-        } finally {
-            surface.unlockCanvasAndPost(canvas);
+            Canvas canvas = surface.lockHardwareCanvas();
+            try {
+                next.accept(canvas);
+            } finally {
+                surface.unlockCanvasAndPost(canvas);
+            }
+        } catch (IllegalStateException | IllegalArgumentException e) {
+            // Leaving the room takes the surfaces away without waiting for this thread.
+            Log.w("vrcu", "layer " + id + " was not drawn", e);
         }
     }
 

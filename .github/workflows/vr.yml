@@ -25,6 +25,11 @@ jobs:
           distribution: temurin
           java-version: 21
       - uses: gradle/actions/setup-gradle@v4
+      # Android only installs an update over an app signed with the same key.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: vr-debug-key
       - run: ./gradlew --no-daemon :core:test :app:assembleDebug
       - uses: actions/upload-artifact@v4
         with:

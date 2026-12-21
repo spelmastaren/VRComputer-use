@@ -2,4 +2,4 @@
 build/
 .cxx/
 local.properties
-moonlight/libs/
+/libs/
