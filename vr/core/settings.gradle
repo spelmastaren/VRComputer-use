@@ -1,0 +1,5 @@
+// Lets the logic be built and tested alone, without the Android SDK: `../gradlew -p core test`
+dependencyResolutionManagement {
+    repositories { mavenCentral() }
+}
+rootProject.name = 'core'

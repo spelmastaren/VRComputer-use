@@ -1,0 +1,32 @@
+name: VR app
+
+on:
+  push:
+    paths: ['vr/**', '.github/workflows/vr.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vr-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: vr
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+      - run: ./gradlew --no-daemon :core:test :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vr-app
+          path: vr/app/build/outputs/apk/debug/app-debug.apk

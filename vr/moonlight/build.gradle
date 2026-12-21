@@ -1,0 +1,65 @@
+import java.security.MessageDigest
+
+plugins {
+    id 'com.android.library'
+}
+
+// Same prebuilt opus, openssl and expat that moonlight-android uses, pinned by checksum.
+abstract class SetupDeps extends DefaultTask {
+    @Input abstract Property<String> getUrl()
+    @Input abstract Property<String> getSha256()
+    @OutputDirectory abstract DirectoryProperty getOutputDir()
+    @Inject abstract ArchiveOperations getArchives()
+    @Inject abstract FileSystemOperations getFiles()
+
+    @TaskAction
+    void run() {
+        def zip = new File(temporaryDir, 'deps.zip')
+        new URI(url.get()).toURL().withInputStream { input -> zip.withOutputStream { it << input } }
+        def actual = MessageDigest.getInstance('SHA-256').digest(zip.bytes).encodeHex().toString()
+        if (actual != sha256.get()) {
+            throw new GradleException("Checksum mismatch for ${url.get()}: ${actual}")
+        }
+        files.sync {
+            from archives.zipTree(zip)
+            into outputDir
+        }
+    }
+}
+
+def setupDeps = tasks.register('setupDeps', SetupDeps) {
+    url = 'https://github.com/moonlight-stream/moonlight-mobile-deps/releases/download/v1/moonlight-android-deps.zip'
+    sha256 = '9e161ba68bc757430a24001cc19c006ffa44e8edffdbfebbcb29872dc600f9e5'
+    outputDir = layout.projectDirectory.dir('libs')
+}
+
+tasks.configureEach { task ->
+    if (task.name == 'preBuild' || task.name.startsWith('configureNdkBuild')
+            || task.name.startsWith('buildNdkBuild') || task.name.startsWith('externalNativeBuild')) {
+        task.dependsOn(setupDeps)
+    }
+}
+
+android {
+    namespace = 'com.limelight'
+    compileSdk = 36
+    ndkVersion = rootProject.ext.ndkVersion
+
+    defaultConfig {
+        minSdk = 29
+        ndk { abiFilters 'arm64-v8a' }
+        externalNativeBuild { ndkBuild { arguments 'NDK_APPLICATION_MK=src/main/jni/Application.mk' } }
+    }
+    buildFeatures { buildConfig = true }
+    externalNativeBuild { ndkBuild { path = file('src/main/jni/Android.mk') } }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    lint { abortOnError = false }
+}
+
+dependencies {
+    implementation 'org.jcodec:jcodec:0.2.5'
+    api 'com.squareup.okhttp3:okhttp:5.5.1'
+}
