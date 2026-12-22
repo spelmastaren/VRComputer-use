@@ -188,6 +188,9 @@ async fn pair_then_reconnect_and_control() {
     while device.expect("pointer").await["locked"] != true {}
     device.send(json!({"type": "ping", "t": 12.5})).await;
     assert_eq!(device.expect("pong").await["t"], 12.5);
+    device.send(json!({"type": "steamvr_start"})).await;
+    assert_eq!(device.expect("steamvr").await, json!({"type": "steamvr", "state": "starting"}));
+    assert_eq!(device.expect("steamvr").await, json!({"type": "steamvr", "state": "ready"}));
     device.send(json!({"type": "nonsense"})).await;
     assert_eq!(device.expect("error").await["code"], "bad_message");
     device.send(json!({"type": "sunshine_pair", "sunshine_port": 22, "pin": "1234", "name": "x"})).await;

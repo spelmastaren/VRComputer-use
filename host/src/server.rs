@@ -14,12 +14,11 @@ use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
-use vrcu_protocol::{ErrorCode, FromHost, Role, ToHost, PROTOCOL_VERSION};
+use vrcu_protocol::{ErrorCode, FromHost, Role, SteamvrState, ToHost, PROTOCOL_VERSION};
 
-use crate::hub::{Event, Hub};
-use crate::net::Net;
+use crate::app::Parts;
+use crate::hub::Event;
 use crate::store::{sha256_hex, write_atomic};
-use crate::sunshine::Sunshine;
 
 const LOGIN_TIME: Duration = Duration::from_secs(10);
 /// Devices ping every second. A lost wifi connection is not reported, and must
@@ -57,7 +56,7 @@ impl Identity {
     }
 }
 
-pub async fn serve(listener: TcpListener, identity: Identity, hub: Arc<Hub>, net: Arc<Net>, sunshine: Arc<Sunshine>) {
+pub async fn serve(listener: TcpListener, identity: Identity, parts: Parts) {
     let identity = Arc::new(identity);
     let logins = Arc::new(Semaphore::new(MAX_LOGINS_AT_ONCE));
     loop {
@@ -71,9 +70,9 @@ pub async fn serve(listener: TcpListener, identity: Identity, hub: Arc<Hub>, net
                 continue;
             }
         };
-        let (identity, hub, net, sunshine) = (identity.clone(), hub.clone(), net.clone(), sunshine.clone());
+        let (identity, parts) = (identity.clone(), parts.clone());
         tokio::spawn(async move {
-            if let Err(e) = connection(stream, peer, slot, &identity, hub, net, sunshine).await {
+            if let Err(e) = connection(stream, peer, slot, &identity, parts).await {
                 tracing::info!(%peer, "connection ended: {e:#}");
             }
         });
@@ -108,10 +107,9 @@ async fn connection(
     peer: SocketAddr,
     slot: tokio::sync::OwnedSemaphorePermit,
     identity: &Identity,
-    hub: Arc<Hub>,
-    net: Arc<Net>,
-    sunshine: Arc<Sunshine>,
+    parts: Parts,
 ) -> Result<()> {
+    let Parts { hub, net, sunshine, steamvr, .. } = parts;
     // Mouse movement is many small messages that must not wait for each other.
     stream.set_nodelay(true)?;
     let login = async {
@@ -211,6 +209,16 @@ async fn connection(
                     });
                     continue;
                 }
+                Ok(ToHost::SteamvrStart) => {
+                    let (reply, steamvr) = (reply.clone(), steamvr.clone());
+                    tokio::spawn(async move {
+                        let starting =
+                            FromHost::Steamvr { state: SteamvrState::Starting, problem: None, message: None };
+                        let _ = reply.send(starting).await;
+                        let _ = reply.send(steamvr.start().await.into()).await;
+                    });
+                    continue;
+                }
                 Ok(ToHost::Pair { .. } | ToHost::Hello { .. }) => error(ErrorCode::BadMessage, "Already logged in"),
                 Ok(input) => {
                     hub.input(id, &input);
@@ -231,7 +239,7 @@ async fn connection(
 
 /// Releases held keys however the connection ends.
 struct Connected {
-    hub: Arc<Hub>,
+    hub: Arc<crate::hub::Hub>,
     id: u64,
 }
 

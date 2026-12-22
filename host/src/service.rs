@@ -26,6 +26,7 @@ use windows_sys::Win32::System::RemoteDesktop::WTSGetActiveConsoleSessionId;
 use windows_sys::Win32::System::Threading::*;
 
 use crate::app::data_dirs;
+use crate::steamvr::SCRIPT;
 use crate::store::write_atomic;
 
 const NAME: &str = "VRComputerUseHost";
@@ -157,6 +158,14 @@ fn tool(program: &str, arguments: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// ALVR, which shows SteamVR in the headset, has a control page without a
+/// password. This closes it for other computers, or removes that rule.
+fn protect_alvr(change: &str, script: &Path) -> Result<()> {
+    std::fs::write(script, SCRIPT)?;
+    let script = script.display().to_string();
+    tool("powershell", &["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", &script, change])
+}
+
 /// What the power button did before, when plugged in and on battery.
 fn power_button_file() -> PathBuf {
     data_dirs()[0].join("power-button.json")
@@ -250,6 +259,7 @@ pub fn install(keep_power_button: bool) -> Result<()> {
         "netsh",
         &["advfirewall", "firewall", "add", "rule", &rule, "dir=in", "action=allow", "protocol=udp", &program],
     )?;
+    protect_alvr("-ProtectAlvr", &exe.with_file_name("steamvr.ps1"))?;
     if !keep_power_button {
         ignore_power_button()?;
     }
@@ -292,6 +302,9 @@ pub fn uninstall() -> Result<()> {
     drop(service);
     // Fails when there are no rules, which is what we want.
     let _ = tool("netsh", &["advfirewall", "firewall", "delete", "rule", &format!("name={FIREWALL_RULE}")]);
+    if let Err(e) = protect_alvr("-RemoveProtection", &program_dir().join("steamvr.ps1")) {
+        println!("Kunde inte ta bort skyddet för ALVR: {e:#}");
+    }
     if let Err(e) = restore_power_button() {
         println!("Kunde inte återställa strömknappen: {e:#}");
     }

@@ -2,7 +2,11 @@
 
 use vrcu_protocol::MouseButton;
 
+use crate::steamvr::Outcome;
+
 pub mod mock;
+#[cfg(windows)]
+mod user;
 #[cfg(windows)]
 pub mod windows;
 
@@ -66,4 +70,6 @@ pub trait Platform: Send + Sync {
     fn cursor(&self) -> Option<Cursor>;
     /// Returns the function that performs input. It stays on one thread.
     fn injector(&self) -> Box<dyn FnMut(Input)>;
+    /// Takes up to a few minutes.
+    fn start_steamvr(&self) -> Outcome;
 }

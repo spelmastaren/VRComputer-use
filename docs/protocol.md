@@ -1,4 +1,6 @@
-# Shared protocol and interface, v0.2 (draft)
+# Shared protocol and interface, v0.3 (draft)
+
+Changes in v0.3 (SteamVR/network thread): the server only gives addresses and never carries traffic, new status fields, one server port (7842), and the messages `steamvr_start` and `steamvr`.
 
 Changes in v0.2 (SteamVR/network thread): "Other networks" is now our own library and server instead of Tailscale, with a 10-digit pairing code.
 
@@ -39,6 +41,7 @@ Host -> all:
 - `pointer`: `{"locked":bool,"monitor","x","y"}`. `locked` is true when a game hides or confines the cursor.
 - `input_owner`: `{"role":"vr"|"client"}`.
 - `error`: `{"code","message"}`. Codes: `auth_failed` (unknown token), `bad_pin`, `pin_expired`, `too_many_attempts`, `bad_message`, `version`.
+- `steamvr`: `{"state":"starting"|"ready"|"failed","problem","message"}`, the answer to `steamvr_start`. `problem` and `message` come only with `failed`: `steam_missing`, `steamvr_missing`, `alvr_missing`, `alvr_no_answer`, `alvr_refused`, `not_logged_in`, `script_failed` (the script gave no answer; `message` says more).
 - `sunshine_paired`: `{"sunshine_port","ok","message"}`, the answer to `sunshine_pair`.
 
 Any -> host:
@@ -48,6 +51,7 @@ Any -> host:
 - `sunshine_pair` `{"sunshine_port","pin","name"}`: every Sunshine instance must also pair with Moonlight. The Moonlight side picks a 4-digit PIN and starts Moonlight pairing, then sends this. The host submits the PIN to that instance's local web API, retrying for up to 20 s until Moonlight's request has arrived, so the user never types it.
   - Pause is `0xE11D`. Monitor `id` is a string everywhere.
   - Senders send one `key` when a key goes down and one when it goes up, never repeats. Windows does not repeat injected keys by itself, so the host repeats the last held key with the user's Windows repeat settings.
+- `steamvr_start`: from the headset. The host starts SteamVR with `scripts/steamvr.ps1` and answers `starting` at once, then `ready` or `failed` within 2 minutes. At `ready` the headset opens ALVR.
 - `release_all`. Host also releases all keys and buttons when a connection drops.
 - `ping` `{"t"}`, host answers `pong` with the same `t`. Used to show latency and as a heartbeat: every sender pings once per second, and both sides treat 5 s without any message as a lost connection (the host then releases all keys and buttons).
 
@@ -66,13 +70,17 @@ When `pointer.locked` is true, senders use only `mouse_move_rel`.
 
 SwitchBot API v1.1: `POST /v1.1/devices/{id}/commands`, HMAC-SHA256 signed. Token and secret are entered by the user on each device and stored in that system's secret store. Never in the repo, logs, or the Arch image.
 
-## Other networks (v0.2, replaces Tailscale)
+## Other networks (v0.3, replaces Tailscale)
 Library `shared/link` (Rust crate `vrcu-link`, C ABI, Java binding) and our own server in `server/`. Host, client and VR app all use the library, at home too. A device is identified by its permanent key, never by IP address.
 
+- **The server only tells devices where the other one is** (Anton's decision). It uses port 7842, UDP and TCP. No traffic ever passes through it, and a running session does not need it. There is no fallback: where no direct connection is possible, `status()` says why. The host uses UDP 47801 when it is free and asks the router to open it (UPnP, NAT-PMP or PCP). It can also be forwarded by hand.
 - **Ports.** The host calls `expose(proto, port)`, the device calls `forward(host, Forward::same(proto, port))`. The device's programs then use 127.0.0.1 with the same port numbers: TCP 47800, and per monitor `sunshine_ports(sunshine_port)` = TCP -5, 0, +21 and UDP +9, +10, +11. Never expose +1, Sunshine's admin page. Forwards are ordinary local sockets, so every process on the device can use them. The host app and Sunshine see all devices as 127.0.0.1.
 - **Pairing.** One 10-digit code replaces the 6-digit PIN for users: 4 digits find the host through the server, 6 digits are a PIN that the server never sees. The host calls `open_pairing(extra)` and shows `code` and `server`. The device calls `pair(dir, name, server, code)`. Valid 2 minutes, 5 attempts. The user types the server address once per device. `extra` is any JSON and arrives over the proven connection: the host puts the control channel's `{"token","cert_sha256"}` there, so no second PIN is needed and no unknown device ever reaches 47800.
-- **Is the host on?** Use `status()`, never a probe of 127.0.0.1, which always accepts. `online`: connected. `offline`: our server answers but the host has been silent for at least 8 s. `unknown`: not known yet, or no contact with our server. Offer power on only for `offline`. `offline` cannot be told apart from "PC on, but host app not running or its internet down", so keep the warning. A PC that loses power stays `online` for up to 30 s.
-- **Changed IP address.** The session continues by itself. After more than 30 s without network the library reconnects by itself, forwards stay open, and local TCP connections end, so send `hello` again. On Android, call `network_changed` from a ConnectivityManager callback.
+- **Status.** `status()` gives per device `presence`, `connected`, `problem`, `address` and `rtt_ms`.
+  - `connected`: forwarded ports work. Check it before opening 47800. Never probe 127.0.0.1, which always accepts.
+  - `presence`: `online` = connected, or in contact with our server. `offline` = our server answers but the host is not in contact with it, and it was not found on the local network. `unknown` = not known yet, or no contact with our server. Offer power on only for `offline`. That cannot be told apart from "PC on, but host app not running or its internet down", so keep the warning. A PC that loses power becomes `offline` after about 20 s.
+  - `problem`, only on the device that connects: `no_direct_path` (the host is on, but the two networks do not allow a direct connection), `udp_blocked` (the network that this device is on blocks it), `not_paired`, `no_server`. Show each one in plain words.
+- **Changed IP address.** The library finds the way again by itself, normally within a second. Forwards stay open, and the same local TCP connections continue for up to 60 s without a network. After that they end, so send `hello` again. On Android, call `network_changed` from a ConnectivityManager callback.
 - **SteamVR.** The headset exposes TCP 9943 and 9944, and the host forwards them on 127.0.0.2. See `docs/steamvr.md`.
 
 ## Quality bar
@@ -83,6 +91,7 @@ Automated tests for logic; anything needing a real headset, GPU, Bot or PC is li
 - Pair with `shared/link`, then log in with `hello`, using the `token` and `cert_sha256` from `extra`. The host listens only on 127.0.0.1:47800, so nothing reaches it except through the link. Sunshine too.
 - The old `pair` message still works during development: start the host with `--listen 0.0.0.0:47800` and use the last 6 digits of the code. After `paired` the connection is logged in, and a `hello` on it is an error.
 - `role` is taken from each `hello`.
+- `vrcu-host steamvr` does the same as `steamvr_start`, to see on the host why it fails. A second request joins one that is running.
 - Sunshine base ports start at 48100, one per monitor, in steps of 100. Always read them from `layout`. The host exposes and unexposes them as monitors come and go.
 - When a headset says `hello` as `vr`, the host forwards 127.0.0.2:9943 and 9944 to it, for SteamVR. The last headset to connect wins.
 - `pointer` x/y are 0..1 within `monitor`. It is sent when it changes, at most every 8 ms.

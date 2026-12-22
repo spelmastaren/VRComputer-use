@@ -16,6 +16,7 @@ use crate::hub::Hub;
 use crate::net::Net;
 use crate::platform::{Display, Input, Platform, PAUSE};
 use crate::server::{self, Identity};
+use crate::steamvr::Steamvr;
 use crate::store::Store;
 use crate::sunshine::Sunshine;
 
@@ -28,6 +29,15 @@ pub struct Options {
     pub data_dir: PathBuf,
     pub listen: SocketAddr,
     pub sunshine: Option<PathBuf>,
+}
+
+#[derive(Clone)]
+pub struct Parts {
+    pub hub: Arc<Hub>,
+    pub net: Arc<Net>,
+    pub sunshine: Arc<Sunshine>,
+    pub steamvr: Arc<Steamvr>,
+    pub has_sunshine: bool,
 }
 
 /// Where the installed service keeps its data, then where a host that was
@@ -58,6 +68,8 @@ pub async fn run(options: Options, platform: Arc<dyn Platform>) -> Result<()> {
     let control_port = listener.local_addr()?.port();
     let net = Net::start(&options.data_dir, hub.clone(), identity.cert_sha256.clone(), control_port).await?;
 
+    let steamvr = Steamvr::new(platform.clone());
+
     // Input and screens belong to a Windows desktop, which is set per thread.
     {
         let platform = platform.clone();
@@ -72,9 +84,10 @@ pub async fn run(options: Options, platform: Arc<dyn Platform>) -> Result<()> {
     }
     tokio::spawn(sunshine.clone().run());
     tracing::info!(address = %listener.local_addr()?, "ready");
+    let parts = Parts { hub, net, sunshine, steamvr, has_sunshine };
     tokio::select! {
-        _ = server::serve(listener, identity, hub.clone(), net.clone(), sunshine.clone()) => Ok(()),
-        result = admin::serve(&options.data_dir, admin::Parts { hub, net, sunshine, has_sunshine }) => result,
+        _ = server::serve(listener, identity, parts.clone()) => Ok(()),
+        result = admin::serve(&options.data_dir, parts) => result,
     }
 }
 

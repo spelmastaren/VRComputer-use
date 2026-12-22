@@ -3,16 +3,22 @@
 use std::sync::{Arc, Mutex};
 
 use super::{Cursor, Display, Input, Platform};
+use crate::steamvr::Outcome;
 
 #[derive(Clone)]
 pub struct Mock {
     cursor: Arc<Mutex<Cursor>>,
     pub received: Arc<Mutex<Vec<Input>>>,
+    pub steamvr_starts: Arc<Mutex<u32>>,
 }
 
 impl Default for Mock {
     fn default() -> Self {
-        Self { cursor: Arc::new(Mutex::new(Cursor { x: 1280, y: 720, locked: false })), received: Arc::default() }
+        Self {
+            cursor: Arc::new(Mutex::new(Cursor { x: 1280, y: 720, locked: false })),
+            received: Arc::default(),
+            steamvr_starts: Arc::default(),
+        }
     }
 }
 
@@ -71,5 +77,11 @@ impl Platform for Mock {
             }
             mock.received.lock().unwrap().push(input);
         })
+    }
+
+    fn start_steamvr(&self) -> Outcome {
+        *self.steamvr_starts.lock().unwrap() += 1;
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        Outcome { state: vrcu_protocol::SteamvrState::Ready, problem: None, message: None }
     }
 }

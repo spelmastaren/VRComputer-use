@@ -1,7 +1,9 @@
 //! Monitors, cursor and input through the Windows API.
 
 use std::mem::{size_of, zeroed};
+use std::path::PathBuf;
 use std::ptr::{null, null_mut};
+use std::time::Duration;
 
 use anyhow::{ensure, Result};
 use vrcu_protocol::MouseButton;
@@ -14,10 +16,14 @@ use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+use super::user::NotLoggedIn;
 use super::{Cursor, Display, Input, Platform, PAUSE};
 use crate::geometry::{to_absolute, Accumulator, Rect};
+use crate::steamvr::{Outcome, SCRIPT};
 use crate::store::sha256_hex;
 
+/// The script itself gives up after two minutes, and the headset after 130 s.
+const STEAMVR_TIME: Duration = Duration::from_secs(126);
 const GENERIC_ALL: u32 = 0x1000_0000;
 const EDD_GET_DEVICE_INTERFACE_NAME: u32 = 1;
 
@@ -38,13 +44,14 @@ impl Default for Windows {
     }
 }
 
-/// Makes every process that this one starts stop when this one does.
+/// Makes every process that this one starts stop when this one does, unless it
+/// is started to leave the group.
 pub fn tie_children_to_this_process() -> Result<()> {
     unsafe {
         let job = CreateJobObjectW(null(), null());
         ensure!(!job.is_null(), "creating a job: {}", std::io::Error::last_os_error());
         let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = zeroed();
-        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
         let set = SetInformationJobObject(
             job,
             JobObjectExtendedLimitInformation,
@@ -176,6 +183,30 @@ impl Platform for Windows {
             }
         })
     }
+
+    fn start_steamvr(&self) -> Outcome {
+        match run_steamvr_script() {
+            Ok(output) => Outcome::parse(&output),
+            Err(e) if e.is::<NotLoggedIn>() => Outcome::failed("not_logged_in", "Log in to Windows first"),
+            Err(e) => Outcome::failed("script_failed", format!("{e:#}")),
+        }
+    }
+}
+
+/// Puts the script next to this program. When installed, that is a folder that
+/// only administrators can change.
+fn steamvr_script() -> Result<PathBuf> {
+    let path = std::env::current_exe()?.with_file_name("steamvr.ps1");
+    if !std::fs::read(&path).is_ok_and(|old| old == SCRIPT.as_bytes()) {
+        std::fs::write(&path, SCRIPT)?;
+    }
+    Ok(path)
+}
+
+fn run_steamvr_script() -> Result<String> {
+    let script = steamvr_script()?;
+    let powershell = "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File";
+    super::user::run(&format!("{powershell} \"{}\"", script.display()), STEAMVR_TIME)
 }
 
 fn mouse(flags: u32, dx: i32, dy: i32, data: i32) -> INPUT {

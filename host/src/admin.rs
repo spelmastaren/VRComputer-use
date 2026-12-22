@@ -9,20 +9,20 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use vrcu_protocol::{Monitor, Role};
+use vrcu_protocol::{Monitor, Role, SteamvrState};
 
-use crate::hub::Hub;
-use crate::net::Net;
+use crate::app::Parts;
 use crate::store::{random_hex, write_atomic};
-use crate::sunshine::{Status as SunshineStatus, Sunshine};
+use crate::sunshine::Status as SunshineStatus;
 
 const MAX_REQUEST: u64 = 64 * 1024;
 /// Opening pairing includes asking our server.
 const ANSWER_TIME: Duration = Duration::from_secs(20);
+const STEAMVR_TIME: Duration = Duration::from_secs(180);
 
 #[derive(Serialize, Deserialize)]
 struct Access {
@@ -43,6 +43,8 @@ pub enum Command {
     SetServer {
         code: Option<String>,
     },
+    /// What a headset asks for, to find out why it does not work.
+    StartSteamvr,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -100,14 +102,6 @@ pub fn access_file(data_dir: &Path) -> PathBuf {
     data_dir.join("ui").join("access.json")
 }
 
-#[derive(Clone)]
-pub struct Parts {
-    pub hub: Arc<Hub>,
-    pub net: Arc<Net>,
-    pub sunshine: Arc<Sunshine>,
-    pub has_sunshine: bool,
-}
-
 pub async fn serve(data_dir: &Path, parts: Parts) -> Result<()> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let access = Access { port: listener.local_addr()?.port(), secret: random_hex::<32>() };
@@ -141,6 +135,11 @@ impl Parts {
     async fn perform(&self, command: Command) -> Result<()> {
         match command {
             Command::Status => {}
+            Command::StartSteamvr => {
+                let outcome = self.steamvr.start().await;
+                let (problem, message) = (outcome.problem.unwrap_or_default(), outcome.message.unwrap_or_default());
+                ensure!(outcome.state == SteamvrState::Ready, "{problem}: {message}");
+            }
             Command::StartPairing => drop(self.net.open_pairing().await?),
             Command::CancelPairing => self.net.close_pairing().await,
             Command::RemoveDevice { id } => {
@@ -208,7 +207,7 @@ fn ask(access: &[u8], command: &Command) -> Result<Result<Report>> {
     let access: Access = serde_json::from_slice(access)?;
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, access.port));
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(1))?;
-    stream.set_read_timeout(Some(ANSWER_TIME))?;
+    stream.set_read_timeout(Some(if *command == Command::StartSteamvr { STEAMVR_TIME } else { ANSWER_TIME }))?;
     let request = Request { secret: access.secret, command: command.clone() };
     stream.write_all(format!("{}\n", serde_json::to_string(&request)?).as_bytes())?;
     let mut line = String::new();

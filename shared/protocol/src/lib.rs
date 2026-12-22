@@ -69,6 +69,8 @@ pub enum ToHost {
         down: bool,
     },
     ReleaseAll,
+    /// Asks the host to start SteamVR for this headset.
+    SteamvrStart,
     Ping {
         t: f64,
     },
@@ -78,13 +80,38 @@ pub enum ToHost {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum FromHost {
-    Paired { token: String, cert_sha256: String },
-    Layout { monitors: Vec<Monitor> },
+    Paired {
+        token: String,
+        cert_sha256: String,
+    },
+    Layout {
+        monitors: Vec<Monitor>,
+    },
     Pointer(Pointer),
-    InputOwner { role: Role },
-    SunshinePaired { sunshine_port: u16, ok: bool, message: String },
-    Error { code: ErrorCode, message: String },
-    Pong { t: f64 },
+    InputOwner {
+        role: Role,
+    },
+    SunshinePaired {
+        sunshine_port: u16,
+        ok: bool,
+        message: String,
+    },
+    /// The answer to [`ToHost::SteamvrStart`].
+    Steamvr {
+        state: SteamvrState,
+        /// Only when it failed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        problem: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
+    Error {
+        code: ErrorCode,
+        message: String,
+    },
+    Pong {
+        t: f64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -110,6 +137,14 @@ pub struct Pointer {
     pub monitor: String,
     pub x: f64,
     pub y: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SteamvrState {
+    Starting,
+    Ready,
+    Failed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

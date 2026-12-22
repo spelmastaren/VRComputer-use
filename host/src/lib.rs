@@ -10,5 +10,6 @@ pub mod platform;
 pub mod server;
 #[cfg(windows)]
 pub mod service;
+pub mod steamvr;
 pub mod store;
 pub mod sunshine;

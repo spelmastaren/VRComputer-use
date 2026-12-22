@@ -52,6 +52,11 @@ enum Command {
         #[arg(long)]
         none: bool,
     },
+    /// Start SteamVR for the headset, to see if it works
+    Steamvr {
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+    },
     /// Show monitors and devices as JSON
     Status {
         #[arg(long)]
@@ -132,6 +137,11 @@ fn main() -> Result<()> {
             anyhow::ensure!(code.is_some() != none, "give either a file or --none");
             let report = admin::request(&dirs(data_dir), Admin::SetServer { code })?;
             println!("Server: {}", report.server.as_deref().unwrap_or("none"));
+            Ok(())
+        }
+        Command::Steamvr { data_dir } => {
+            admin::request(&dirs(data_dir), Admin::StartSteamvr)?;
+            println!("SteamVR is ready for the headset");
             Ok(())
         }
         Command::Status { data_dir } => {
