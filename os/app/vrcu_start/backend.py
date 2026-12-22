@@ -18,7 +18,6 @@ from pathlib import Path
 
 HELPER = ["sudo", "-n", "/usr/local/bin/vrcu-helper"]
 USER_DATA = Path("/var/lib/vrcu/data/user")
-PLACEHOLDER_MARK = Path("/usr/lib/vrcu/PLACEHOLDER")
 
 
 class BackendError(Exception):
@@ -112,10 +111,6 @@ class Backend:
         self.check_reason = ""  # what the last check said, in Swedish
         # vrcu-power and vrcu-client share one key and must not run at once.
         self.key_in_use = threading.Lock()
-
-    @property
-    def is_placeholder(self) -> bool:
-        return PLACEHOLDER_MARK.exists()
 
     def _helper(self, *args: str, stdin: str = "", timeout: int = 120) -> dict:
         try:

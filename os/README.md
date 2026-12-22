@@ -34,9 +34,7 @@ På en dator med Docker:
 Avbilden hamnar i `os/out/`. GitHub bygger den också för varje pull request och startar den i en
 virtuell dator (`.github/workflows/os-image.yml`). Där ligger den som filen `vrcu-os`.
 
-Anslutningsdelen kommer från `client/` och `shared/`. Ligger de någon annanstans anges mappen med
-`CLIENT_SOURCE`. Saknas de används ersättare från `placeholder/`, och skärmarna visar att det är en
-testversion.
+Anslutningsdelen byggs från `client/` och `shared/`.
 
 ## Prova på riktig hårdvara
 

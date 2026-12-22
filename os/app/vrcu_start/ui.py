@@ -27,8 +27,6 @@ window { background: #0e1116; color: #e8eaed; font-size: 17px; }
 .title { font-size: 32px; font-weight: 700; }
 .text { color: #b4bac2; }
 .error { color: #ff9b8f; }
-.notice { background: #3a2f12; color: #f3d27a; padding: 10px 16px; border-radius: 8px;
-          font-size: 15px; }
 entry, passwordentry { min-height: 48px; font-size: 18px; border-radius: 8px;
           background: #1a1f27; color: #ffffff; border: 1px solid #39414d; padding: 0 12px; }
 entry text placeholder, passwordentry text placeholder { color: #8b939e; }
@@ -80,8 +78,6 @@ class Window(Gtk.ApplicationWindow):
 
         self.steps = Gtk.Box(spacing=32, halign=Gtk.Align.CENTER)
         layout.append(self.steps)
-        if backend.is_placeholder:
-            layout.append(self._notice())
         self.body = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL, spacing=16, vexpand=True,
             valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER, width_request=560,
@@ -97,13 +93,6 @@ class Window(Gtk.ApplicationWindow):
         # Not full screen: Sway would keep Moonlight hidden behind it. A lone window without
         # borders fills the screen anyway.
         self.work(self.flow.begin, self.show_screen)
-
-    @staticmethod
-    def _notice() -> Gtk.Widget:
-        notice = label("Testversion utan anslutningsdelen, så det går inte att ansluta.",
-                       "notice")
-        notice.set_halign(Gtk.Align.CENTER)
-        return notice
 
     # Work in the background
 

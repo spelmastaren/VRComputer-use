@@ -20,8 +20,6 @@ NETWORKS = [Wifi("Hemma", 82, "WPA2 WPA3"), Wifi("Grannens wifi med ett långt n
 
 
 class Demo(Backend):
-    is_placeholder = "--placeholder" in sys.argv
-
     def storage_state(self):
         return "none"
 
