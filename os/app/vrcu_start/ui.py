@@ -358,18 +358,20 @@ class Window(Gtk.ApplicationWindow):
             button("Starta datorn", self._show_starting, "primary"),
             button("Kolla igen", self._show_checking))
 
-    def _show_host_without_app(self) -> None:
+    def _show_host_unreachable(self) -> None:
         self._host_page(
-            Screen.HOST_WITHOUT_APP, "Datorn är på, men värdappen svarar inte",
-            "Datorn kan hålla på att starta. Annars behöver värdappen öppnas på den.",
-            button("Vänta på den", lambda: self._show_waiting(self.flow.wait_for_host), "primary"),
-            button("Kolla igen", self._show_checking))
+            Screen.HOST_UNREACHABLE, "Datorn är på men går inte att nå",
+            self.backend.check_reason
+            or "Datorn kan hålla på att starta. Annars behöver värdappen öppnas på den.",
+            button("Kolla igen", self._show_checking, "primary"),
+            button("Vänta på den", lambda: self._show_waiting(self.flow.wait_for_host)),
+            button("Byt nätverk", self._show_network))
 
     def _show_host_unknown(self) -> None:
         self._host_page(
             Screen.HOST_UNKNOWN, "Det går inte att avgöra om datorn är på",
-            "Den svarar inte. Det är vanligt när den är avstängd och du är på ett annat nätverk, men "
-            "det kan också bero på internetanslutningen.",
+            self.backend.check_reason
+            or "Den svarar inte. Kontrollera att den här datorn har internet.",
             button("Kolla igen", self._show_checking, "primary"),
             button("Starta datorn", self._show_confirm_off),
             button("Byt nätverk", self._show_network))

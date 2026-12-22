@@ -30,7 +30,7 @@ class Host(Enum):
 
     ANSWERS = 0
     OFF = 1
-    ON_WITHOUT_APP = 3
+    UNREACHABLE = 3  # on, but no connection can be made
     UNKNOWN = 4
     NOT_PAIRED = 10
 
@@ -109,6 +109,7 @@ class Backend:
     def __init__(self, user_data: Path = USER_DATA):
         self.user_data = user_data
         self.checking: subprocess.Popen | None = None
+        self.check_reason = ""  # what the last check said, in Swedish
         # vrcu-power and vrcu-client share one key and must not run at once.
         self.key_in_use = threading.Lock()
 
@@ -211,12 +212,15 @@ class Backend:
     def check_host(self) -> Host:
         """Quick when the host is on, up to 25 seconds when it is off."""
         with self.key_in_use:
+            self.check_reason = ""
             try:
                 self.checking = subprocess.Popen(
                     ["vrcu-power", "check"], env=self._environment(), stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
                 )
-                return Host(self.checking.wait(timeout=40))
+                _, reason = self.checking.communicate(timeout=40)
+                self.check_reason = last_line(reason, "")
+                return Host(self.checking.returncode)
             except (subprocess.TimeoutExpired, OSError, ValueError):
                 # Never guess "off": that would offer to press the power button.
                 return Host.UNKNOWN

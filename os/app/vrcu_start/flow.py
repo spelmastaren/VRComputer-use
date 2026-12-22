@@ -26,7 +26,7 @@ class Screen(Enum):
     PAIR = "pair"
     CHECKING = "checking"
     HOST_OFF = "host_off"
-    HOST_WITHOUT_APP = "host_without_app"
+    HOST_UNREACHABLE = "host_unreachable"
     HOST_UNKNOWN = "host_unknown"
     SWITCHBOT_SETUP = "switchbot_setup"
     STARTING = "starting"
@@ -80,7 +80,7 @@ class Flow:
         return {
             Host.ANSWERS: Screen.CONNECTING,
             Host.OFF: Screen.HOST_OFF,
-            Host.ON_WITHOUT_APP: Screen.HOST_WITHOUT_APP,
+            Host.UNREACHABLE: Screen.HOST_UNREACHABLE,
             Host.NOT_PAIRED: Screen.PAIR,
         }.get(self.backend.check_host(), Screen.HOST_UNKNOWN)
 
@@ -118,16 +118,22 @@ class Flow:
     def wait_for_host(self, attempt: int | None = None) -> Screen:
         """Retry the connection. Never presses.
 
-        A PC that is starting goes through "on, but no host app yet", so only a
-        real answer or the time limit ends the wait.
+        A PC that is starting can look unreachable for a while, so only a real
+        answer, a removed pairing or the time limit ends the wait.
         """
         attempt = self.attempt if attempt is None else attempt
         deadline = self.clock() + BOOT_WAIT_SECONDS
         while attempt == self.attempt:
-            if self.backend.check_host() is Host.ANSWERS:
+            answer = self.backend.check_host()
+            if attempt != self.attempt:
+                break
+            if answer is Host.ANSWERS:
                 return Screen.CONNECTING
+            if answer is Host.NOT_PAIRED:
+                return Screen.PAIR
             if self.clock() >= deadline:
-                return Screen.HOST_SILENT
+                unreachable = answer is Host.UNREACHABLE
+                return Screen.HOST_UNREACHABLE if unreachable else Screen.HOST_SILENT
             self.sleep(RETRY_PAUSE_SECONDS)
         return Screen.MODE
 

@@ -73,7 +73,7 @@ def test_wifi_screen_is_skipped_when_already_online():
 
 @pytest.mark.parametrize("answer, screen", [
     (Host.ANSWERS, Screen.CONNECTING), (Host.OFF, Screen.HOST_OFF),
-    (Host.ON_WITHOUT_APP, Screen.HOST_WITHOUT_APP), (Host.UNKNOWN, Screen.HOST_UNKNOWN),
+    (Host.UNREACHABLE, Screen.HOST_UNREACHABLE), (Host.UNKNOWN, Screen.HOST_UNKNOWN),
     (Host.NOT_PAIRED, Screen.PAIR),
 ])
 def test_check_never_presses(answer, screen):
@@ -90,7 +90,7 @@ def test_start_does_not_press_unless_the_host_is_off(answer):
 
 
 def test_start_presses_once_and_connects_when_the_host_is_up():
-    backend = Fake(Host.OFF, Host.OFF, Host.UNKNOWN, Host.ON_WITHOUT_APP, Host.ANSWERS)
+    backend = Fake(Host.OFF, Host.OFF, Host.UNKNOWN, Host.UNREACHABLE, Host.ANSWERS)
     assert flow_for(backend).start_host() is Screen.CONNECTING
     assert backend.presses == 1
 
@@ -103,7 +103,7 @@ def test_unsure_host_is_pressed_only_after_the_user_confirms():
     assert (backend.presses, backend.assumed) == (1, True)
 
 
-@pytest.mark.parametrize("answer", [Host.ANSWERS, Host.ON_WITHOUT_APP, Host.NOT_PAIRED])
+@pytest.mark.parametrize("answer", [Host.ANSWERS, Host.UNREACHABLE, Host.NOT_PAIRED])
 def test_confirming_never_presses_a_host_that_is_on(answer):
     backend = Fake(answer)
     flow_for(backend).start_host(assume_off=True)
@@ -134,6 +134,12 @@ def test_a_refused_press_waits_for_the_host():
 ])
 def test_press_problems(press, screen):
     assert flow_for(Fake(Host.OFF, press=press)).start_host() is screen
+
+
+@pytest.mark.parametrize("answer, screen", [
+    (Host.UNREACHABLE, Screen.HOST_UNREACHABLE), (Host.NOT_PAIRED, Screen.PAIR)])
+def test_waiting_ends_with_the_right_explanation(answer, screen):
+    assert flow_for(Fake(answer)).wait_for_host() is screen
 
 
 def test_cancel_during_the_check_prevents_the_press():

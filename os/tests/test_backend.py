@@ -46,12 +46,19 @@ def program(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("code, host", [
-    (0, Host.ANSWERS), (1, Host.OFF), (3, Host.ON_WITHOUT_APP), (4, Host.UNKNOWN),
+    (0, Host.ANSWERS), (1, Host.OFF), (3, Host.UNREACHABLE), (4, Host.UNKNOWN),
     (10, Host.NOT_PAIRED), (77, Host.UNKNOWN),
 ])
 def test_only_exit_code_1_means_off(program, tmp_path, code, host):
     program("vrcu-power", f'[ "$*" = check ] && exit {code}\nexit 0\n')
     assert Backend(tmp_path).check_host() is host
+
+
+def test_the_reason_from_the_check_is_kept(program, tmp_path):
+    program("vrcu-power", 'echo varning >&2; echo "Byt nätverk." >&2; exit 3\n')
+    backend = Backend(tmp_path)
+    assert backend.check_host() is Host.UNREACHABLE
+    assert backend.check_reason == "Byt nätverk."
 
 
 def test_a_missing_command_does_not_mean_off(tmp_path, monkeypatch):
