@@ -88,8 +88,10 @@ class Window(Gtk.ApplicationWindow):
         )
         layout.append(self.body)
         footer = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
-        footer.append(button("Starta om", backend.restart, "quiet"))
-        footer.append(button("Stäng av", backend.power_off, "quiet"))
+        self.power_buttons = [button("Starta om", backend.restart, "quiet"),
+                              button("Stäng av", backend.power_off, "quiet")]
+        for item in self.power_buttons:
+            footer.append(item)
         layout.append(footer)
 
         self.fullscreen()
@@ -145,8 +147,10 @@ class Window(Gtk.ApplicationWindow):
             self.steps.append(label(("✓ " if state == "done" else "") + name, "step", state))
         while child := self.body.get_first_child():
             self.body.remove(child)
-        # GTK would move on to "Starta om", where one Enter too many restarts the computer.
-        self.set_focus(None)
+        # On a page without buttons the focus would land on "Starta om", where one Enter too
+        # many restarts the computer. add_actions makes them reachable from the keyboard again.
+        for item in self.power_buttons:
+            item.set_focusable(False)
         self.body.append(label(title, "title"))
         if text:
             self.body.append(label(text, "text"))
@@ -177,6 +181,8 @@ class Window(Gtk.ApplicationWindow):
             row.append(item)
             self.busy_widgets.append(item)
         self.body.append(row)
+        for item in self.power_buttons:
+            item.set_focusable(True)
 
     def add_spinner(self) -> None:
         self.body.append(Gtk.Spinner(spinning=True, width_request=40, height_request=40,
