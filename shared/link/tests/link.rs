@@ -184,10 +184,18 @@ async fn an_unpaired_device_gets_nothing() {
     host.link.expose(Proto::Tcp, port);
     let tcp = to(port, Proto::Tcp);
     client.forward(host.link.id(), tcp).await.unwrap();
-    for _ in 0..10 {
-        assert!(!matches!(echo_over(tcp).await, Ok(out) if !out.is_empty()));
+    for _ in 0..3 {
+        // A program that cannot get through must be told within seconds, and not hang.
+        let out = tokio::time::timeout(Duration::from_secs(8), echo_over(tcp)).await.expect("hangs");
+        assert!(!matches!(out, Ok(out) if !out.is_empty()));
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
+    let told = async {
+        while client.status()[0].problem != Some("not_paired") {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(WAIT, told).await.expect("never told that it is not paired");
     assert!(State::open(host.dir.path()).unwrap().peers.is_empty());
 }
 
@@ -247,4 +255,20 @@ async fn a_session_does_not_need_the_server_and_survives_a_new_connection() {
     client.drop_connection(id);
     say(b"after").await;
     say(&big[..100_000]).await;
+}
+
+#[tokio::test]
+async fn headset_and_computer_use_the_host_at_the_same_time() {
+    let (_data, server) = server().await;
+    let host = host(&server).await;
+    let port = tcp_echo().await;
+    host.link.expose(Proto::Tcp, port);
+    let (_a, headset) = paired_client(&host).await;
+    let (_b, computer) = paired_client(&host).await;
+    for device in [&headset, &computer, &headset] {
+        assert!(device.status()[0].connected);
+        let tcp = to(port, Proto::Tcp);
+        device.forward(host.link.id(), tcp).await.unwrap();
+        assert_eq!(echo_over(tcp).await.unwrap(), b"hej");
+    }
 }
