@@ -41,9 +41,7 @@ impl PairedHost {
         let Some(text) = secrets.get(PAIRED_HOST)? else {
             return Ok(None);
         };
-        serde_json::from_str(&text)
-            .map(Some)
-            .context("den sparade värddatorn är trasig, parkoppla igen")
+        serde_json::from_str(&text).map(Some).context("den sparade värddatorn är trasig, parkoppla igen")
     }
 
     pub fn save(&self, secrets: &Secrets) -> Result<()> {

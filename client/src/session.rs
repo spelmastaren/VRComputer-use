@@ -163,11 +163,7 @@ impl Session<'_> {
     }
 
     async fn connected(&mut self, control: Control, out_rx: &mut UnboundedReceiver<ToHost>) -> End {
-        let Control {
-            mut sender,
-            mut receiver,
-            ..
-        } = control;
+        let Control { mut sender, mut receiver, .. } = control;
         // Anything left from an earlier connection is out of date.
         while out_rx.try_recv().is_ok() {}
         let end = {
@@ -282,8 +278,7 @@ impl Session<'_> {
         };
         for monitor in &monitors {
             if let Err(e) = self.route.open_video(monitor.sunshine_port).await {
-                self.observer
-                    .say(&format!("Skärm {}: {e:#}.", monitor.name));
+                self.observer.say(&format!("Skärm {}: {e:#}.", monitor.name));
             }
         }
         let video = self.video.get_or_insert_with(|| {
@@ -302,11 +297,7 @@ impl Session<'_> {
         if let Some(monitor) = video.step(by).await {
             // The cursor must follow, or it stays on a monitor that is no longer visible.
             if !self.locked {
-                self.send(ToHost::MouseMoveAbs {
-                    monitor,
-                    x: 0.5,
-                    y: 0.5,
-                });
+                self.send(ToHost::MouseMoveAbs { monitor, x: 0.5, y: 0.5 });
             }
         }
     }
@@ -337,8 +328,7 @@ impl Session<'_> {
 }
 
 async fn connect(host: &PairedHost, route: &Route) -> Result<Control> {
-    let mut control =
-        control::Control::connect(route.control().await?, Some(&host.cert_sha256)).await?;
+    let mut control = control::Control::connect(route.control().await?, Some(&host.cert_sha256)).await?;
     control.hello(&host.token).await?;
     Ok(control)
 }

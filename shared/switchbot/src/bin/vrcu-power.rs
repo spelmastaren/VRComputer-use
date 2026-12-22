@@ -69,18 +69,14 @@ fn run(command: Command) -> Result<u8> {
 
 /// Reads one JSON object. The error leaves out the details, since they could quote a secret.
 fn read<T: DeserializeOwned>() -> Result<T> {
-    serde_json::from_reader(io::stdin())
-        .map_err(|_| anyhow::anyhow!("uppgifterna är ofullständiga"))
+    serde_json::from_reader(io::stdin()).map_err(|_| anyhow::anyhow!("uppgifterna är ofullständiga"))
 }
 
 fn with_route(secrets: &Secrets, act: impl FnOnce(&Route) -> Result<u8>) -> Result<u8> {
     let Some(host) = PairedHost::load(secrets)? else {
         return Ok(report(HostState::NotPaired));
     };
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()?;
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     let route = Route::open(&host.id, &link_dir()?, "vrcu-power", runtime.handle())?;
     let result = act(&route);
     route.close();
@@ -105,8 +101,7 @@ fn press(config: Config, route: &Route, assume_off: bool) -> Result<u8> {
         state => state,
     };
     let client = Client::new(config.credentials);
-    let Err(error) = power::press_once(state, &PressLog::open()?, &client, &config.device_id)
-    else {
+    let Err(error) = power::press_once(state, &PressLog::open()?, &client, &config.device_id) else {
         return Ok(0);
     };
     eprintln!("{error}");

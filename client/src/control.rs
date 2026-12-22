@@ -32,15 +32,11 @@ pub struct Refused {
 impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.code.as_str() {
-            "auth_failed" => {
-                f.write_str("datorn känner inte igen den här klienten, parkoppla igen")
-            }
+            "auth_failed" => f.write_str("datorn känner inte igen den här klienten, parkoppla igen"),
             "bad_pin" => f.write_str("fel kod"),
             "pin_expired" => f.write_str("koden har gått ut, ta fram en ny på datorn"),
             "too_many_attempts" => f.write_str("för många försök, ta fram en ny kod på datorn"),
-            "version" => {
-                f.write_str("klienten och datorns app har olika versioner, uppdatera båda")
-            }
+            "version" => f.write_str("klienten och datorns app har olika versioner, uppdatera båda"),
             code => write!(f, "datorn svarade med felet {code}: {}", self.message),
         }
     }
@@ -81,43 +77,22 @@ impl Control {
             .with_custom_certificate_verifier(verifier.clone())
             .with_no_client_auth();
         let name = ServerName::try_from("vrcu-host").expect("valid name");
-        let tls = timeout(
-            STEP_TIMEOUT,
-            TlsConnector::from(Arc::new(config)).connect(name, stream),
-        )
-        .await
-        .context("datorn svarar inte")?
-        .context("säker anslutning misslyckades")?;
-        let (socket, _) = timeout(
-            STEP_TIMEOUT,
-            tokio_tungstenite::client_async("wss://vrcu-host/", tls),
-        )
-        .await
-        .context("värdappen svarar inte")?
-        .context("värdappen svarar inte som väntat")?;
-        let cert_sha256 = verifier
-            .seen
-            .lock()
-            .unwrap()
-            .clone()
-            .context("datorn visade inget certifikat")?;
+        let tls = timeout(STEP_TIMEOUT, TlsConnector::from(Arc::new(config)).connect(name, stream))
+            .await
+            .context("datorn svarar inte")?
+            .context("säker anslutning misslyckades")?;
+        let (socket, _) = timeout(STEP_TIMEOUT, tokio_tungstenite::client_async("wss://vrcu-host/", tls))
+            .await
+            .context("värdappen svarar inte")?
+            .context("värdappen svarar inte som väntat")?;
+        let cert_sha256 = verifier.seen.lock().unwrap().clone().context("datorn visade inget certifikat")?;
         let (sender, receiver) = socket.split();
-        Ok(Self {
-            sender: Sender(sender),
-            receiver: Receiver(receiver),
-            cert_sha256,
-        })
+        Ok(Self { sender: Sender(sender), receiver: Receiver(receiver), cert_sha256 })
     }
 
     /// Trades the code shown on the host for a token. Returns the token and certificate print.
     pub async fn pair(mut self, pin: &str, name: &str) -> Result<(String, String)> {
-        self.sender
-            .send([ToHost::Pair {
-                pin: pin.into(),
-                name: name.into(),
-                role: Role::Client,
-            }])
-            .await?;
+        self.sender.send([ToHost::Pair { pin: pin.into(), name: name.into(), role: Role::Client }]).await?;
         let answer = async {
             loop {
                 match self.receiver.next().await? {
@@ -127,34 +102,22 @@ impl Control {
                 }
             }
         };
-        let (token, claimed) = timeout(STEP_TIMEOUT, answer)
-            .await
-            .context("datorn svarar inte")??;
+        let (token, claimed) = timeout(STEP_TIMEOUT, answer).await.context("datorn svarar inte")??;
         if !claimed.eq_ignore_ascii_case(&self.cert_sha256) {
-            bail!(
-                "datorns certifikat stämmer inte, någon kan sitta mellan er. Parkopplingen avbröts"
-            );
+            bail!("datorns certifikat stämmer inte, någon kan sitta mellan er. Parkopplingen avbröts");
         }
         Ok((token, self.cert_sha256))
     }
 
     pub async fn hello(&mut self, token: &str) -> Result<()> {
-        self.sender
-            .send([ToHost::Hello {
-                token: token.into(),
-                role: Role::Client,
-                version: PROTOCOL_VERSION,
-            }])
-            .await
+        self.sender.send([ToHost::Hello { token: token.into(), role: Role::Client, version: PROTOCOL_VERSION }]).await
     }
 }
 
 impl Sender {
     pub async fn send(&mut self, messages: impl IntoIterator<Item = ToHost>) -> Result<()> {
         for message in messages {
-            self.0
-                .feed(Message::text(serde_json::to_string(&message)?))
-                .await?;
+            self.0.feed(Message::text(serde_json::to_string(&message)?)).await?;
         }
         self.0.flush().await?;
         Ok(())
@@ -198,15 +161,8 @@ impl ServerCertVerifier for Pin {
         _: &[u8],
         _: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        let print: String = Sha256::digest(certificate)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        if self
-            .expected
-            .as_ref()
-            .is_some_and(|expected| *expected != print)
-        {
+        let print: String = Sha256::digest(certificate).iter().map(|byte| format!("{byte:02x}")).collect();
+        if self.expected.as_ref().is_some_and(|expected| *expected != print) {
             return Err(CertificateError::ApplicationVerificationFailure.into());
         }
         *self.seen.lock().unwrap() = Some(print);
@@ -234,8 +190,6 @@ impl ServerCertVerifier for Pin {
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.provider
-            .signature_verification_algorithms
-            .supported_schemes()
+        self.provider.signature_verification_algorithms.supported_schemes()
     }
 }

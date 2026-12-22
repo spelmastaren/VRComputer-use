@@ -90,18 +90,10 @@ impl Engine {
             return vec![];
         }
         let message = match input {
-            Input::Key { code, down } => {
-                scancode(code).map(|scancode| ToHost::Key { scancode, down })
-            }
-            Input::Button { code, down } => {
-                button(code).map(|button| ToHost::MouseButton { button, down })
-            }
-            Input::Motion { dx, dy } => {
-                whole(&mut self.motion, dx, dy).map(|(dx, dy)| ToHost::MouseMoveRel { dx, dy })
-            }
-            Input::Wheel { dx, dy } => {
-                whole(&mut self.wheel, dx, dy).map(|(dx, dy)| ToHost::Wheel { dx, dy })
-            }
+            Input::Key { code, down } => scancode(code).map(|scancode| ToHost::Key { scancode, down }),
+            Input::Button { code, down } => button(code).map(|button| ToHost::MouseButton { button, down }),
+            Input::Motion { dx, dy } => whole(&mut self.motion, dx, dy).map(|(dx, dy)| ToHost::MouseMoveRel { dx, dy }),
+            Input::Wheel { dx, dy } => whole(&mut self.wheel, dx, dy).map(|(dx, dy)| ToHost::Wheel { dx, dy }),
         };
         message.map(Action::Send).into_iter().collect()
     }
@@ -197,10 +189,7 @@ mod tests {
         let mut e = Engine::default();
         for input in [
             key(30, true),
-            Input::Button {
-                code: 0x110,
-                down: true,
-            },
+            Input::Button { code: 0x110, down: true },
             Input::Motion { dx: 5.0, dy: 5.0 },
             Input::Wheel { dx: 0.0, dy: 120.0 },
         ] {
@@ -211,22 +200,10 @@ mod tests {
     #[test]
     fn sends_keys_and_buttons() {
         let mut e = grabbed();
+        assert_eq!(e.handle(key(100, true)), vec![Action::Send(ToHost::Key { scancode: 0xE038, down: true })]);
         assert_eq!(
-            e.handle(key(100, true)),
-            vec![Action::Send(ToHost::Key {
-                scancode: 0xE038,
-                down: true
-            })]
-        );
-        assert_eq!(
-            e.handle(Input::Button {
-                code: 0x111,
-                down: false
-            }),
-            vec![Action::Send(ToHost::MouseButton {
-                button: Button::Right,
-                down: false
-            })]
+            e.handle(Input::Button { code: 0x111, down: false }),
+            vec![Action::Send(ToHost::MouseButton { button: Button::Right, down: false })]
         );
     }
 
@@ -236,9 +213,7 @@ mod tests {
         let mut total = 0;
         for _ in 0..10 {
             for action in e.handle(Input::Motion { dx: -0.25, dy: 0.0 }) {
-                let Action::Send(ToHost::MouseMoveRel { dx, .. }) = action else {
-                    panic!()
-                };
+                let Action::Send(ToHost::MouseMoveRel { dx, .. }) = action else { panic!() };
                 total += dx;
             }
         }
@@ -249,10 +224,7 @@ mod tests {
     fn release_shortcut_frees_everything_and_is_not_sent() {
         let mut e = grabbed();
         hold_modifiers(&mut e);
-        assert_eq!(
-            e.handle(key(KEY_Z, true)),
-            vec![Action::Send(ToHost::ReleaseAll), Action::Ungrab]
-        );
+        assert_eq!(e.handle(key(KEY_Z, true)), vec![Action::Send(ToHost::ReleaseAll), Action::Ungrab]);
         assert!(!e.grabbed());
         assert_eq!(e.handle(key(KEY_Z, false)), vec![]);
         assert_eq!(e.handle(key(KEY_Z, true)), vec![Action::Grab]);
@@ -262,14 +234,7 @@ mod tests {
     fn quit_works_with_and_without_grab() {
         let mut e = grabbed();
         hold_modifiers(&mut e);
-        assert_eq!(
-            e.handle(key(KEY_Q, true)),
-            vec![
-                Action::Send(ToHost::ReleaseAll),
-                Action::Ungrab,
-                Action::Quit
-            ]
-        );
+        assert_eq!(e.handle(key(KEY_Q, true)), vec![Action::Send(ToHost::ReleaseAll), Action::Ungrab, Action::Quit]);
         assert_eq!(e.handle(key(KEY_Q, true)), vec![Action::Quit]);
     }
 
@@ -286,17 +251,10 @@ mod tests {
     #[test]
     fn coalescing_keeps_the_order_around_clicks() {
         let m = |dx| ToHost::MouseMoveRel { dx, dy: 1 };
-        let click = ToHost::MouseButton {
-            button: Button::Left,
-            down: true,
-        };
+        let click = ToHost::MouseButton { button: Button::Left, down: true };
         assert_eq!(
             coalesce(vec![m(1), m(2), click.clone(), m(3), m(4)]),
-            vec![
-                ToHost::MouseMoveRel { dx: 3, dy: 2 },
-                click,
-                ToHost::MouseMoveRel { dx: 7, dy: 2 }
-            ]
+            vec![ToHost::MouseMoveRel { dx: 3, dy: 2 }, click, ToHost::MouseMoveRel { dx: 7, dy: 2 }]
         );
     }
 }

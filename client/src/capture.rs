@@ -51,17 +51,15 @@ pub fn start() -> Result<Capture> {
     let (commands, command_rx) = std::sync::mpsc::channel();
     let (ready_tx, ready_rx) = std::sync::mpsc::channel();
     // libinput must stay on one thread, and a thread of its own keeps the delay low.
-    std::thread::Builder::new()
-        .name("input".into())
-        .spawn(move || match Devices::open() {
-            Ok(devices) => {
-                let _ = ready_tx.send(Ok(()));
-                devices.run(event_tx, command_rx);
-            }
-            Err(e) => {
-                let _ = ready_tx.send(Err(e));
-            }
-        })?;
+    std::thread::Builder::new().name("input".into()).spawn(move || match Devices::open() {
+        Ok(devices) => {
+            let _ = ready_tx.send(Ok(()));
+            devices.run(event_tx, command_rx);
+        }
+        Err(e) => {
+            let _ = ready_tx.send(Err(e));
+        }
+    })?;
     ready_rx.recv()??;
     Ok(Capture { events, commands })
 }
@@ -89,19 +87,13 @@ impl LibinputInterface for Opener {
                 -code
             })?;
         if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-            self.0
-                .borrow_mut()
-                .open
-                .insert(name.to_string(), file.as_raw_fd());
+            self.0.borrow_mut().open.insert(name.to_string(), file.as_raw_fd());
         }
         Ok(file.into())
     }
 
     fn close_restricted(&mut self, fd: OwnedFd) {
-        self.0
-            .borrow_mut()
-            .open
-            .retain(|_, open| *open != fd.as_raw_fd());
+        self.0.borrow_mut().open.retain(|_, open| *open != fd.as_raw_fd());
     }
 }
 
@@ -118,15 +110,8 @@ impl Devices {
     fn open() -> Result<Self> {
         let files = Rc::new(RefCell::new(Files::default()));
         let mut libinput = Libinput::new_with_udev(Opener(files.clone()));
-        libinput
-            .udev_assign_seat("seat0")
-            .map_err(|()| anyhow!("kan inte läsa listan över mus och tangentbord"))?;
-        let mut devices = Self {
-            libinput,
-            files,
-            used: HashSet::new(),
-            plugged_in: false,
-        };
+        libinput.udev_assign_seat("seat0").map_err(|()| anyhow!("kan inte läsa listan över mus och tangentbord"))?;
+        let mut devices = Self { libinput, files, used: HashSet::new(), plugged_in: false };
         devices.read(&mut |_| {});
         if devices.used.is_empty() && devices.files.borrow().denied {
             return Err(anyhow!("får inte läsa mus och tangentbord"));
@@ -155,9 +140,7 @@ impl Devices {
                         // Some may have been taken. Never keep half of the devices.
                         self.ungrab_all();
                         wanted = false;
-                        let _ = events.send(Event::Problem(format!(
-                            "kan inte ta över mus och tangentbord: {e}"
-                        )));
+                        let _ = events.send(Event::Problem(format!("kan inte ta över mus och tangentbord: {e}")));
                     }
                 }
             } else if !wanted && grabbed {
@@ -167,11 +150,7 @@ impl Devices {
             }
 
             // Input wakes this at once. The limit only decides how fast commands are seen.
-            let mut poll = libc::pollfd {
-                fd: self.libinput.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            };
+            let mut poll = libc::pollfd { fd: self.libinput.as_raw_fd(), events: libc::POLLIN, revents: 0 };
             unsafe { libc::poll(&mut poll, 1, 10) };
             self.plugged_in = false;
             self.read(&mut |input| {
@@ -202,9 +181,7 @@ impl Devices {
 
     fn added(&mut self, mut device: Device) {
         let keyboard = device.has_capability(DeviceCapability::Keyboard)
-            && [KEY_A, KEY_KP1]
-                .iter()
-                .any(|k| device.keyboard_has_key(*k) == Ok(true));
+            && [KEY_A, KEY_KP1].iter().any(|k| device.keyboard_has_key(*k) == Ok(true));
         if keyboard || device.has_capability(DeviceCapability::Pointer) {
             if is_touchpad(&device) {
                 let _ = device.config_tap_set_enabled(true);
@@ -216,10 +193,7 @@ impl Devices {
 
     fn used_files(&self) -> Vec<RawFd> {
         let files = self.files.borrow();
-        self.used
-            .iter()
-            .filter_map(|name| files.open.get(name).copied())
-            .collect()
+        self.used.iter().filter_map(|name| files.open.get(name).copied()).collect()
     }
 
     /// Taking a keyboard while a key is down would leave that key stuck on this computer.
@@ -257,42 +231,26 @@ fn is_touchpad(device: &Device) -> bool {
 
 fn translate(event: &LibinputEvent, sink: &mut dyn FnMut(Input)) {
     match event {
-        LibinputEvent::Keyboard(key) => sink(Input::Key {
-            code: key.key(),
-            down: key.key_state() == KeyState::Pressed,
-        }),
+        LibinputEvent::Keyboard(key) => {
+            sink(Input::Key { code: key.key(), down: key.key_state() == KeyState::Pressed })
+        }
         LibinputEvent::Pointer(pointer) => match pointer {
             // A touchpad is unusable without acceleration. A mouse in a game must not have it.
-            PointerEvent::Motion(m) if is_touchpad(&event.device()) => sink(Input::Motion {
-                dx: m.dx(),
-                dy: m.dy(),
-            }),
-            PointerEvent::Motion(m) => sink(Input::Motion {
-                dx: m.dx_unaccelerated(),
-                dy: m.dy_unaccelerated(),
-            }),
-            PointerEvent::Button(b) => sink(Input::Button {
-                code: b.button(),
-                down: b.button_state() == ButtonState::Pressed,
-            }),
+            PointerEvent::Motion(m) if is_touchpad(&event.device()) => sink(Input::Motion { dx: m.dx(), dy: m.dy() }),
+            PointerEvent::Motion(m) => sink(Input::Motion { dx: m.dx_unaccelerated(), dy: m.dy_unaccelerated() }),
+            PointerEvent::Button(b) => {
+                sink(Input::Button { code: b.button(), down: b.button_state() == ButtonState::Pressed })
+            }
             PointerEvent::ScrollWheel(s) => scroll(s, |axis| s.scroll_value_v120(axis), sink),
-            PointerEvent::ScrollFinger(s) => {
-                scroll(s, |axis| s.scroll_value(axis) * WHEEL_PER_PIXEL, sink)
-            }
-            PointerEvent::ScrollContinuous(s) => {
-                scroll(s, |axis| s.scroll_value(axis) * WHEEL_PER_PIXEL, sink)
-            }
+            PointerEvent::ScrollFinger(s) => scroll(s, |axis| s.scroll_value(axis) * WHEEL_PER_PIXEL, sink),
+            PointerEvent::ScrollContinuous(s) => scroll(s, |axis| s.scroll_value(axis) * WHEEL_PER_PIXEL, sink),
             _ => {}
         },
         _ => {}
     }
 }
 
-fn scroll<E: PointerScrollEvent>(
-    event: &E,
-    value: impl Fn(Axis) -> f64,
-    sink: &mut dyn FnMut(Input),
-) {
+fn scroll<E: PointerScrollEvent>(event: &E, value: impl Fn(Axis) -> f64, sink: &mut dyn FnMut(Input)) {
     let read = |axis| {
         if event.has_axis(axis) {
             value(axis)
@@ -301,8 +259,5 @@ fn scroll<E: PointerScrollEvent>(
         }
     };
     // libinput counts down as positive, Windows counts up as positive.
-    sink(Input::Wheel {
-        dx: read(Axis::Horizontal),
-        dy: -read(Axis::Vertical),
-    });
+    sink(Input::Wheel { dx: read(Axis::Horizontal), dy: -read(Axis::Vertical) });
 }

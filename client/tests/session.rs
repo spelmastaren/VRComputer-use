@@ -41,19 +41,14 @@ async fn mock_host() -> MockHost {
 async fn mock_host_on(port: u16) -> MockHost {
     let key = rcgen::generate_simple_self_signed(vec!["mock".into()]).unwrap();
     let der = key.cert.der().clone();
-    let cert: String = Sha256::digest(&der)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let cert: String = Sha256::digest(&der).iter().map(|b| format!("{b:02x}")).collect();
     let private = PrivatePkcs8KeyDer::from(key.signing_key.serialize_der());
-    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .unwrap()
-    .with_no_client_auth()
-    .with_single_cert(vec![der], private.into())
-    .unwrap();
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![der], private.into())
+        .unwrap();
     let acceptor = TlsAcceptor::from(Arc::new(config));
     let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -100,29 +95,16 @@ async fn mock_host_on(port: u16) -> MockHost {
             }
         }
     });
-    MockHost {
-        address,
-        cert,
-        seen,
-        say,
-    }
+    MockHost { address, cert, seen, say }
 }
 
 impl MockHost {
     fn paired(&self) -> PairedHost {
-        PairedHost {
-            id: "unused".into(),
-            token: "T".into(),
-            cert_sha256: self.cert.clone(),
-            sunshine_ports: vec![],
-        }
+        PairedHost { id: "unused".into(), token: "T".into(), cert_sha256: self.cert.clone(), sunshine_ports: vec![] }
     }
 
     async fn next(&mut self) -> ToHost {
-        timeout(Duration::from_secs(5), self.seen.recv())
-            .await
-            .expect("no message")
-            .unwrap()
+        timeout(Duration::from_secs(5), self.seen.recv()).await.expect("no message").unwrap()
     }
 }
 
@@ -145,24 +127,15 @@ fn fake_devices() -> (Capture, FakeDevices) {
             }
         }
     });
-    (
-        Capture { events, commands },
-        FakeDevices {
-            events: events_tx,
-            grabbed,
-        },
-    )
+    (Capture { events, commands }, FakeDevices { events: events_tx, grabbed })
 }
 
 impl FakeDevices {
     async fn wait(&mut self, grabbed: bool) {
-        timeout(
-            Duration::from_secs(5),
-            self.grabbed.wait_for(|now| *now == grabbed),
-        )
-        .await
-        .expect("grab did not change")
-        .unwrap();
+        timeout(Duration::from_secs(5), self.grabbed.wait_for(|now| *now == grabbed))
+            .await
+            .expect("grab did not change")
+            .unwrap();
     }
 
     fn input(&self, input: Input) {
@@ -210,11 +183,7 @@ fn start(
     address: std::net::SocketAddr,
     host: PairedHost,
     video: Option<Options>,
-) -> (
-    FakeDevices,
-    Log,
-    tokio::task::JoinHandle<anyhow::Result<Exit>>,
-) {
+) -> (FakeDevices, Log, tokio::task::JoinHandle<anyhow::Result<Exit>>) {
     let route = Arc::new(Route::direct(address));
     start_on(route, host, video)
 }
@@ -223,32 +192,18 @@ fn start_on(
     route: Arc<Route>,
     host: PairedHost,
     video: Option<Options>,
-) -> (
-    FakeDevices,
-    Log,
-    tokio::task::JoinHandle<anyhow::Result<Exit>>,
-) {
+) -> (FakeDevices, Log, tokio::task::JoinHandle<anyhow::Result<Exit>>) {
     let (capture, devices) = fake_devices();
     let log = Log::default();
     let observer = log.clone();
     let task = tokio::spawn(async move {
-        session::run(
-            Settings { host, route, video },
-            capture,
-            &observer,
-            std::future::pending(),
-        )
-        .await
+        session::run(Settings { host, route, video }, capture, &observer, std::future::pending()).await
     });
     (devices, log, task)
 }
 
 async fn finish(task: tokio::task::JoinHandle<anyhow::Result<Exit>>) -> Exit {
-    timeout(Duration::from_secs(8), task)
-        .await
-        .expect("did not end")
-        .unwrap()
-        .unwrap()
+    timeout(Duration::from_secs(8), task).await.expect("did not end").unwrap().unwrap()
 }
 
 #[tokio::test]
@@ -258,20 +213,10 @@ async fn pairs_and_refuses_wrong_code_and_wrong_certificate() {
         let address = host.address;
         async move { Control::connect(Route::direct(address).control().await?, pinned.as_deref()).await }
     };
-    let (token, cert) = connect(None)
-        .await
-        .unwrap()
-        .pair("123456", "test")
-        .await
-        .unwrap();
+    let (token, cert) = connect(None).await.unwrap().pair("123456", "test").await.unwrap();
     assert_eq!((token.as_str(), &cert), ("T", &host.cert));
 
-    let error = connect(None)
-        .await
-        .unwrap()
-        .pair("000000", "test")
-        .await
-        .unwrap_err();
+    let error = connect(None).await.unwrap().pair("000000", "test").await.unwrap_err();
     assert_eq!(error.downcast_ref::<Refused>().unwrap().code, "bad_pin");
 
     assert!(connect(Some(host.cert.clone())).await.is_ok());
@@ -282,33 +227,15 @@ async fn pairs_and_refuses_wrong_code_and_wrong_certificate() {
 async fn vr_mode_controls_the_host_until_released() {
     let mut host = mock_host().await;
     let (mut devices, _, task) = start(host.address, host.paired(), None);
-    assert!(matches!(
-        host.next().await,
-        ToHost::Hello { version: 0, .. }
-    ));
+    assert!(matches!(host.next().await, ToHost::Hello { version: 0, .. }));
     devices.wait(true).await;
     // The grab is confirmed through the same queue as input, so this order is certain.
     devices.key(26, true);
     devices.input(Input::Motion { dx: 7.0, dy: -2.0 });
-    devices.input(Input::Button {
-        code: 0x110,
-        down: true,
-    });
-    assert_eq!(
-        host.next().await,
-        ToHost::Key {
-            scancode: 0x1A,
-            down: true
-        }
-    );
+    devices.input(Input::Button { code: 0x110, down: true });
+    assert_eq!(host.next().await, ToHost::Key { scancode: 0x1A, down: true });
     assert_eq!(host.next().await, ToHost::MouseMoveRel { dx: 7, dy: -2 });
-    assert_eq!(
-        host.next().await,
-        ToHost::MouseButton {
-            button: Button::Left,
-            down: true
-        }
-    );
+    assert_eq!(host.next().await, ToHost::MouseButton { button: Button::Left, down: true });
 
     devices.shortcut(44);
     devices.wait(false).await;
@@ -317,10 +244,7 @@ async fn vr_mode_controls_the_host_until_released() {
     devices.key(30, false);
     devices.shortcut(16);
     assert_eq!(finish(task).await, Exit::Quit);
-    assert!(
-        host.seen.try_recv().is_err(),
-        "typed on the host after release"
-    );
+    assert!(host.seen.try_recv().is_err(), "typed on the host after release");
 }
 
 #[tokio::test]
@@ -338,9 +262,7 @@ async fn gives_input_back_when_the_connection_drops_and_takes_it_again() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     };
-    timeout(Duration::from_secs(5), measured)
-        .await
-        .expect("no latency measured");
+    timeout(Duration::from_secs(5), measured).await.expect("no latency measured");
     devices.shortcut(16);
     assert_eq!(finish(task).await, Exit::Quit);
     devices.wait(false).await;
@@ -349,20 +271,10 @@ async fn gives_input_back_when_the_connection_drops_and_takes_it_again() {
 #[tokio::test]
 async fn unknown_client_must_pair_again() {
     let host = mock_host().await;
-    let paired = PairedHost {
-        token: "old".into(),
-        ..host.paired()
-    };
+    let paired = PairedHost { token: "old".into(), ..host.paired() };
     let (devices, log, task) = start(host.address, paired, None);
     assert_eq!(finish(task).await, Exit::NotPaired);
-    assert!(log
-        .0
-        .lock()
-        .unwrap()
-        .said
-        .last()
-        .unwrap()
-        .contains("parkoppla igen"));
+    assert!(log.0.lock().unwrap().said.last().unwrap().contains("parkoppla igen"));
     assert!(!*devices.grabbed.borrow());
 }
 
@@ -395,10 +307,7 @@ async fn wait_for_line(log: &Path, wanted: &str) -> String {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     });
-    timeout(Duration::from_secs(8), rx)
-        .await
-        .expect("line never came")
-        .unwrap()
+    timeout(Duration::from_secs(8), rx).await.expect("line never came").unwrap()
 }
 
 #[tokio::test]
@@ -418,18 +327,8 @@ async fn direct_mode_pairs_moonlight_and_changes_monitor() {
     devices.wait(true).await;
 
     // The primary monitor comes first when there is one display.
-    let ToHost::SunshinePair {
-        sunshine_port,
-        pin,
-        name,
-    } = host.next().await
-    else {
-        panic!()
-    };
-    assert_eq!(
-        (sunshine_port, pin.len(), name.as_str()),
-        (47989, 4, "laptop")
-    );
+    let ToHost::SunshinePair { sunshine_port, pin, name } = host.next().await else { panic!() };
+    assert_eq!((sunshine_port, pin.len(), name.as_str()), (47989, 4, "laptop"));
     let lines = wait_for_line(&moonlight_log, "stream 127.0.0.1:47989 Desktop").await;
     assert!(lines.starts_with(&format!("pair 127.0.0.1:47989 --pin {pin}\n")));
     assert!(lines.contains("--resolution 2560x1440 --fps 144"));
@@ -439,12 +338,7 @@ async fn direct_mode_pairs_moonlight_and_changes_monitor() {
     wait_for_line(&moonlight_log, "stream 127.0.0.1:48989 Desktop").await;
     let mut moved = false;
     while let Ok(Some(message)) = timeout(Duration::from_millis(200), host.seen.recv()).await {
-        moved |= message
-            == ToHost::MouseMoveAbs {
-                monitor: "left".into(),
-                x: 0.5,
-                y: 0.5,
-            };
+        moved |= message == ToHost::MouseMoveAbs { monitor: "left".into(), x: 0.5, y: 0.5 };
     }
     assert!(moved, "the cursor did not follow");
 
@@ -459,29 +353,16 @@ async fn direct_mode_pairs_moonlight_and_changes_monitor() {
 #[test]
 fn works_through_the_peer_to_peer_connection() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let (server_dir, host_dir, client_dir) = (
-        tempfile::tempdir().unwrap(),
-        tempfile::tempdir().unwrap(),
-        tempfile::tempdir().unwrap(),
-    );
+    let (server_dir, host_dir, client_dir) =
+        (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (_server, mut host, service, paired) = runtime.block_on(async {
-        let config = vrcu_server::Config {
-            address: "127.0.0.1".into(),
-            bind: std::net::Ipv4Addr::LOCALHOST.into(),
-            port: 0,
-        };
-        let server = vrcu_server::Running::start(server_dir.path(), config)
-            .await
-            .unwrap();
+        let config =
+            vrcu_server::Config { address: "127.0.0.1".into(), bind: std::net::Ipv4Addr::LOCALHOST.into(), port: 0 };
+        let server = vrcu_server::Running::start(server_dir.path(), config).await.unwrap();
         let setup = vrcu_link::Setup::parse(&server.setup.encode()).unwrap();
-        vrcu_link::State::open(host_dir.path())
-            .unwrap()
-            .use_server(Some(setup))
-            .unwrap();
+        vrcu_link::State::open(host_dir.path()).unwrap().use_server(Some(setup)).unwrap();
         let host = mock_host_on(vrcu_switchbot::host::CONTROL_PORT).await;
-        let service = vrcu_link::Link::start(host_dir.path(), "Datorn", true)
-            .await
-            .unwrap();
+        let service = vrcu_link::Link::start(host_dir.path(), "Datorn", true).await.unwrap();
         service.expose(vrcu_link::Proto::Tcp, vrcu_switchbot::host::CONTROL_PORT);
 
         let extra = serde_json::json!({ "token": "T", "cert_sha256": host.cert });
@@ -489,16 +370,9 @@ fn works_through_the_peer_to_peer_connection() {
         let place = shown.server.unwrap();
         let pin = shown.code[4..].parse::<u32>().unwrap();
         let wrong = format!("{}{:06}", &shown.code[..4], (pin + 1) % 1_000_000);
-        let error = vrcu_link::pair(client_dir.path(), "klient", &place, &wrong)
-            .await
-            .unwrap_err();
-        assert!(
-            explain_pairing(&error).starts_with("koden är fel"),
-            "{error:#}"
-        );
-        let paired = vrcu_link::pair(client_dir.path(), "klient", &place, &shown.code)
-            .await
-            .unwrap();
+        let error = vrcu_link::pair(client_dir.path(), "klient", &place, &wrong).await.unwrap_err();
+        assert!(explain_pairing(&error).starts_with("koden är fel"), "{error:#}");
+        let paired = vrcu_link::pair(client_dir.path(), "klient", &place, &shown.code).await.unwrap();
         assert_eq!(paired.extra["token"], "T");
         (server, host, service, paired)
     });
@@ -507,21 +381,12 @@ fn works_through_the_peer_to_peer_connection() {
     let route = Arc::new(Route::open(&id, client_dir.path(), "klient", runtime.handle()).unwrap());
     assert_eq!(route.check(), HostState::Ready);
     runtime.block_on(async {
-        let known = PairedHost {
-            id,
-            ..host.paired()
-        };
+        let known = PairedHost { id, ..host.paired() };
         let (mut devices, _, task) = start_on(route.clone(), known, None);
         assert!(matches!(host.next().await, ToHost::Hello { .. }));
         devices.wait(true).await;
         devices.key(26, true);
-        assert_eq!(
-            host.next().await,
-            ToHost::Key {
-                scancode: 0x1A,
-                down: true
-            }
-        );
+        assert_eq!(host.next().await, ToHost::Key { scancode: 0x1A, down: true });
         devices.shortcut(16);
         assert_eq!(finish(task).await, Exit::Quit);
         // The host PC is switched off, while the server is still there.

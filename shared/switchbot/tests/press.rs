@@ -15,10 +15,7 @@ type Request = (String, Vec<String>, String);
 struct Seen(Arc<Mutex<Vec<Request>>>);
 
 fn credentials() -> Credentials {
-    Credentials {
-        token: "tok".into(),
-        secret: "sec".into(),
-    }
+    Credentials { token: "tok".into(), secret: "sec".into() }
 }
 
 fn fake_api(status: &'static str, body: &'static str) -> (Client, Seen) {
@@ -47,17 +44,9 @@ fn fake_api(status: &'static str, body: &'static str) -> (Client, Seen) {
             }
             let mut content = vec![0; length];
             reader.read_exact(&mut content).unwrap();
-            log.0.lock().unwrap().push((
-                request.trim().to_string(),
-                headers,
-                String::from_utf8(content).unwrap(),
-            ));
-            write!(
-                stream,
-                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .unwrap();
+            log.0.lock().unwrap().push((request.trim().to_string(), headers, String::from_utf8(content).unwrap()));
+            write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+                .unwrap();
         }
     });
     (Client::with_base(&base, credentials()), seen)
@@ -71,10 +60,7 @@ fn presses_once_and_then_refuses_while_the_pc_starts() {
     let log = PressLog::at(dir.path().join("state/last"));
     let (client, seen) = fake_api("200 OK", OK);
     press_once(HostState::Off, &log, &client, "ABC123").unwrap();
-    assert!(matches!(
-        press_once(HostState::Off, &log, &client, "ABC123"),
-        Err(PressError::JustPressed { .. })
-    ));
+    assert!(matches!(press_once(HostState::Off, &log, &client, "ABC123"), Err(PressError::JustPressed { .. })));
 
     let seen = seen.0.lock().unwrap();
     assert_eq!(seen.len(), 1);
@@ -92,10 +78,7 @@ fn presses_once_and_then_refuses_while_the_pc_starts() {
             .unwrap()
     };
     assert_eq!(header("authorization"), "tok");
-    assert_eq!(
-        header("sign"),
-        sign(&credentials(), &header("t"), &header("nonce"))
-    );
+    assert_eq!(header("sign"), sign(&credentials(), &header("t"), &header("nonce")));
 }
 
 #[test]
@@ -109,10 +92,7 @@ fn never_presses_unless_the_pc_looks_off() {
         HostState::NotPaired,
         HostState::Unknown("x".into()),
     ] {
-        assert!(matches!(
-            press_once(state, &log, &client, "ABC123"),
-            Err(PressError::NotOff(_))
-        ));
+        assert!(matches!(press_once(state, &log, &client, "ABC123"), Err(PressError::NotOff(_))));
     }
     assert!(seen.0.lock().unwrap().is_empty());
 }
@@ -133,10 +113,7 @@ fn rejected_press_may_be_tried_again_but_uncertain_may_not() {
         press_once(HostState::Off, &log, &broken, "ABC123"),
         Err(PressError::SwitchBot(Error::Uncertain(_)))
     ));
-    assert!(matches!(
-        press_once(HostState::Off, &log, &broken, "ABC123"),
-        Err(PressError::JustPressed { .. })
-    ));
+    assert!(matches!(press_once(HostState::Off, &log, &broken, "ABC123"), Err(PressError::JustPressed { .. })));
     assert_eq!(seen.0.lock().unwrap().len(), 1);
 }
 
@@ -149,11 +126,5 @@ fn lists_devices() {
             "infraredRemoteList":[]}}"#,
     );
     let devices = client.devices().unwrap();
-    assert_eq!(
-        (
-            devices[0].device_id.as_str(),
-            devices[0].device_type.as_str()
-        ),
-        ("A1", "Bot")
-    );
+    assert_eq!((devices[0].device_id.as_str(), devices[0].device_type.as_str()), ("A1", "Bot"));
 }

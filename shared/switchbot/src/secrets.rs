@@ -33,8 +33,7 @@ impl Secrets {
 
     pub fn set(&self, name: &str, value: &str) -> Result<()> {
         let path = self.path(name);
-        write_private(&path, value.as_bytes())
-            .with_context(|| format!("kan inte spara {}", path.display()))
+        write_private(&path, value.as_bytes()).with_context(|| format!("kan inte spara {}", path.display()))
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -68,10 +67,7 @@ mod tests {
         store.set("host", "hemligt").unwrap();
         store.set("host", "nytt").unwrap();
         assert_eq!(store.get("host").unwrap().as_deref(), Some("nytt"));
-        let mode = fs::metadata(store.path("host"))
-            .unwrap()
-            .permissions()
-            .mode();
+        let mode = fs::metadata(store.path("host")).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
     }
 }

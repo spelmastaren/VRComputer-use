@@ -69,9 +69,7 @@ pub fn choose(monitors: &[Monitor], choice: &Choice, displays: usize, step: i64)
     // Start as far left as possible with the primary monitor still visible.
     let first = primary.saturating_sub(count - 1) as i64;
     let first = (first + step).rem_euclid(row.len() as i64) as usize;
-    let mut shown: Vec<Monitor> = (0..count)
-        .map(|i| row[(first + i) % row.len()].clone())
-        .collect();
+    let mut shown: Vec<Monitor> = (0..count).map(|i| row[(first + i) % row.len()].clone()).collect();
     shown.sort_by_key(|m| (m.x, m.y));
     shown
 }
@@ -144,13 +142,7 @@ impl Video {
             paired: Arc::new(Mutex::new(paired)),
             pairing: Arc::default(),
         };
-        Self {
-            shared,
-            layout: vec![],
-            step: 0,
-            windows: vec![],
-            closing: vec![],
-        }
+        Self { shared, layout: vec![], step: 0, windows: vec![], closing: vec![] }
     }
 
     /// Shows a layout. Windows that already show the right thing are left alone.
@@ -164,10 +156,7 @@ impl Video {
         self.step += by;
         let before: Vec<String> = self.windows.iter().map(|w| w.monitor.id.clone()).collect();
         self.update().await;
-        let new = self
-            .windows
-            .iter()
-            .find(|w| !before.contains(&w.monitor.id))?;
+        let new = self.windows.iter().find(|w| !before.contains(&w.monitor.id))?;
         Some(new.monitor.id.clone())
     }
 
@@ -182,34 +171,19 @@ impl Video {
         for window in &self.windows {
             let _ = window.stop.send(true);
         }
-        for task in self
-            .closing
-            .drain(..)
-            .chain(self.windows.drain(..).map(|w| w.task))
-        {
+        for task in self.closing.drain(..).chain(self.windows.drain(..).map(|w| w.task)) {
             let _ = task.await;
         }
     }
 
     async fn update(&mut self) {
         let displays = displays().await;
-        let monitors = choose(
-            &self.layout,
-            &self.shared.options.monitors,
-            displays.len(),
-            self.step,
-        );
-        let wanted: Vec<(Monitor, Option<Display>)> = monitors
-            .into_iter()
-            .enumerate()
-            .map(|(i, monitor)| (monitor, displays.get(i).cloned()))
-            .collect();
+        let monitors = choose(&self.layout, &self.shared.options.monitors, displays.len(), self.step);
+        let wanted: Vec<(Monitor, Option<Display>)> =
+            monitors.into_iter().enumerate().map(|(i, monitor)| (monitor, displays.get(i).cloned())).collect();
 
         let (keep, old): (Vec<Window>, Vec<Window>) = self.windows.drain(..).partition(|w| {
-            !w.task.is_finished()
-                && wanted
-                    .iter()
-                    .any(|(m, d)| same_picture(m, &w.monitor) && *d == w.display)
+            !w.task.is_finished() && wanted.iter().any(|(m, d)| same_picture(m, &w.monitor) && *d == w.display)
         });
         self.windows = keep;
         // Closing takes a while, and input must not wait for it.
@@ -233,12 +207,7 @@ impl Video {
                 display.clone(),
                 stop_signal,
             ));
-            self.windows.push(Window {
-                monitor,
-                display,
-                stop,
-                task,
-            });
+            self.windows.push(Window { monitor, display, stop, task });
         }
         self.closing.extend(old.into_values());
     }
@@ -265,15 +234,9 @@ async fn run_window(
         let _ = before.await;
     }
     let port = monitor.sunshine_port;
-    let label = if monitor.name.is_empty() {
-        &monitor.id
-    } else {
-        &monitor.name
-    };
+    let label = if monitor.name.is_empty() { &monitor.id } else { &monitor.name };
     let problem = |text: String| {
-        let _ = shared
-            .events
-            .send(Event::Problem(format!("Skärm {label}: {text}")));
+        let _ = shared.events.send(Event::Problem(format!("Skärm {label}: {text}")));
     };
     let mut quick_failures = 0;
     while quick_failures < MAX_QUICK_FAILURES {
@@ -303,19 +266,14 @@ async fn run_window(
         }
 
         let started = Instant::now();
-        let mut child = match start(
-            &shared.options.moonlight,
-            &stream_arguments(&shared.options, &monitor),
-        ) {
+        let mut child = match start(&shared.options.moonlight, &stream_arguments(&shared.options, &monitor)) {
             Ok(child) => child,
             Err(e) => {
                 problem(format!("kan inte starta {}: {e}", shared.options.moonlight));
                 return;
             }
         };
-        if let (Some(output), Some(pid)) =
-            (display.as_ref().and_then(|d| d.output.as_ref()), child.id())
-        {
+        if let (Some(output), Some(pid)) = (display.as_ref().and_then(|d| d.output.as_ref()), child.id()) {
             place_in_sway(pid, output).await;
         }
         tokio::select! {
@@ -326,11 +284,7 @@ async fn run_window(
             }
         }
         // The stream ended by itself, for example because the network was away for a while.
-        quick_failures = if started.elapsed() > Duration::from_secs(20) {
-            1
-        } else {
-            quick_failures + 1
-        };
+        quick_failures = if started.elapsed() > Duration::from_secs(20) { 1 } else { quick_failures + 1 };
     }
     problem("bilden startar inte. Kontrollera att Sunshine är igång på datorn".into());
 }
@@ -338,25 +292,14 @@ async fn run_window(
 /// Pairs Moonlight with one Sunshine instance. The host enters the code, so the user need not.
 async fn pair(shared: &Shared, port: u16) -> Result<(), String> {
     let _one_at_a_time = shared.pairing.lock().await;
-    let pin = format!(
-        "{:04}",
-        getrandom::u32().map_err(|e| e.to_string())? % 10_000
-    );
+    let pin = format!("{:04}", getrandom::u32().map_err(|e| e.to_string())? % 10_000);
     let (answer_tx, answer) = oneshot::channel();
     shared.answers.lock().unwrap().insert(port, answer_tx);
 
-    let arguments = [
-        "pair".into(),
-        SocketAddr::new(shared.options.host, port).to_string(),
-        "--pin".into(),
-        pin.clone(),
-    ];
+    let arguments =
+        ["pair".into(), SocketAddr::new(shared.options.host, port).to_string(), "--pin".into(), pin.clone()];
     let mut child = start(&shared.options.moonlight, &arguments).map_err(|e| e.to_string())?;
-    let _ = shared.to_host.send(ToHost::SunshinePair {
-        sunshine_port: port,
-        pin,
-        name: shared.options.name.clone(),
-    });
+    let _ = shared.to_host.send(ToHost::SunshinePair { sunshine_port: port, pin, name: shared.options.name.clone() });
     let result = match timeout(PAIR_TIMEOUT, answer).await {
         Ok(Ok(result)) => result,
         _ => Err("datorn svarade inte".into()),
@@ -395,10 +338,7 @@ async fn end(mut child: Child) {
 /// The displays of this computer, from left to right. At least one.
 async fn displays() -> Vec<Display> {
     if std::env::var_os("SWAYSOCK").is_some() {
-        let answer = Command::new("swaymsg")
-            .args(["-r", "-t", "get_outputs"])
-            .output()
-            .await;
+        let answer = Command::new("swaymsg").args(["-r", "-t", "get_outputs"]).output().await;
         if let Some(found) = answer.ok().and_then(|a| parse_sway_outputs(&a.stdout)) {
             return found;
         }
@@ -417,24 +357,13 @@ fn parse_sway_outputs(json: &[u8]) -> Option<Vec<Display>> {
         })
         .collect();
     found.sort();
-    (!found.is_empty()).then(|| {
-        found
-            .into_iter()
-            .map(|(_, _, name)| Display { output: Some(name) })
-            .collect()
-    })
+    (!found.is_empty()).then(|| found.into_iter().map(|(_, _, name)| Display { output: Some(name) }).collect())
 }
 
 async fn place_in_sway(pid: u32, output: &str) {
     // Without the outer quotes, Sway would run the part after the comma at once, on any window.
-    let rule = format!(
-        "for_window [pid={pid}] 'move container to output \"{output}\", fullscreen enable'"
-    );
-    let _ = Command::new("swaymsg")
-        .arg(rule)
-        .stdout(Stdio::null())
-        .status()
-        .await;
+    let rule = format!("for_window [pid={pid}] 'move container to output \"{output}\", fullscreen enable'");
+    let _ = Command::new("swaymsg").arg(rule).stdout(Stdio::null()).status().await;
 }
 
 #[cfg(test)]
@@ -461,26 +390,16 @@ mod tests {
 
     #[test]
     fn chooses_monitors_as_they_stand_on_the_host() {
-        let row = [
-            monitor("b", 0, true),
-            monitor("c", 2560, false),
-            monitor("a", -1920, false),
-        ];
+        let row = [monitor("b", 0, true), monitor("c", 2560, false), monitor("a", -1920, false)];
         let auto = |displays, step| ids(choose(&row, &Choice::Auto, displays, step));
         assert_eq!(auto(3, 0), "abc");
         assert_eq!(auto(5, 0), "abc");
         assert_eq!(auto(2, 0), "ab");
         assert_eq!(auto(1, 0), "b");
-        assert_eq!(
-            (auto(1, 1), auto(1, 2), auto(1, -1)),
-            ("c".into(), "a".into(), "a".into())
-        );
+        assert_eq!((auto(1, 1), auto(1, 2), auto(1, -1)), ("c".into(), "a".into(), "a".into()));
         assert_eq!(auto(2, 1), "bc");
         assert_eq!(ids(choose(&row, &Choice::All, 1, 0)), "abc");
-        assert_eq!(
-            ids(choose(&row, &Choice::Only(vec!["c".into()]), 2, 0)),
-            "c"
-        );
+        assert_eq!(ids(choose(&row, &Choice::Only(vec!["c".into()]), 2, 0)), "c");
         assert!(choose(&[], &Choice::Auto, 1, 0).is_empty());
     }
 
@@ -494,9 +413,7 @@ mod tests {
             bitrate_kbps: Some(80_000),
         };
         let line = stream_arguments(&options, &monitor("a", 0, true)).join(" ");
-        assert!(
-            line.starts_with("stream [fd7a::1]:47989 Desktop --resolution 2560x1440 --fps 144 ")
-        );
+        assert!(line.starts_with("stream [fd7a::1]:47989 Desktop --resolution 2560x1440 --fps 144 "));
         assert!(line.ends_with("--bitrate 80000"));
     }
 
@@ -505,11 +422,7 @@ mod tests {
         let json = br#"[{"name":"DP-1","active":true,"rect":{"x":1920,"y":0}},
             {"name":"eDP-1","active":true,"rect":{"x":0,"y":0}},
             {"name":"HDMI-A-1","active":false,"rect":{"x":0,"y":0}}]"#;
-        let names: Vec<_> = parse_sway_outputs(json)
-            .unwrap()
-            .into_iter()
-            .filter_map(|d| d.output)
-            .collect();
+        let names: Vec<_> = parse_sway_outputs(json).unwrap().into_iter().filter_map(|d| d.output).collect();
         assert_eq!(names, ["eDP-1", "DP-1"]);
         assert_eq!(parse_sway_outputs(b"[]"), None);
     }

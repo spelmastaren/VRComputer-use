@@ -79,11 +79,7 @@ impl Client {
             .http_status_as_error(false)
             .build()
             .into();
-        Self {
-            base: base.to_string(),
-            credentials,
-            agent,
-        }
+        Self { base: base.to_string(), credentials, agent }
     }
 
     /// Presses the Bot once. Never retries: a second press could undo the first.
@@ -121,11 +117,7 @@ impl Client {
     }
 
     fn signature(&self) -> (String, String, String) {
-        let t = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis()
-            .to_string();
+        let t = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis().to_string();
         let nonce = uuid::Uuid::new_v4().to_string();
         let sign = sign(&self.credentials, &t, &nonce);
         (t, nonce, sign)
@@ -134,40 +126,31 @@ impl Client {
 
 /// Base64 of HMAC-SHA256 over token + time + nonce, as in SwitchBot's own examples.
 pub fn sign(credentials: &Credentials, t: &str, nonce: &str) -> String {
-    let mut mac = Hmac::<Sha256>::new_from_slice(credentials.secret.as_bytes())
-        .expect("HMAC takes keys of any length");
+    let mut mac = Hmac::<Sha256>::new_from_slice(credentials.secret.as_bytes()).expect("HMAC takes keys of any length");
     for part in [&credentials.token, t, nonce] {
         mac.update(part.as_bytes());
     }
     BASE64_STANDARD.encode(mac.finalize().into_bytes())
 }
 
-fn read(
-    answer: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
-) -> Result<serde_json::Value, Error> {
+fn read(answer: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<serde_json::Value, Error> {
     let mut answer = answer.map_err(|e| Error::Uncertain(e.to_string()))?;
     match answer.status().as_u16() {
         200 => {}
         401 => {
             return Err(Error::Rejected(
-                "fel token eller hemlighet, fel klocka på datorn, eller dagens gräns är nådd"
-                    .into(),
+                "fel token eller hemlighet, fel klocka på datorn, eller dagens gräns är nådd".into(),
             ))
         }
         429 => return Err(Error::Rejected("för många anrop, vänta en stund".into())),
         code if code < 500 => return Err(Error::Rejected(format!("HTTP {code}"))),
         code => return Err(Error::Uncertain(format!("HTTP {code}"))),
     }
-    let reply: Reply = answer
-        .body_mut()
-        .read_json()
-        .map_err(|e| Error::Uncertain(e.to_string()))?;
+    let reply: Reply = answer.body_mut().read_json().map_err(|e| Error::Uncertain(e.to_string()))?;
     match reply.status {
         100 => Ok(reply.body),
         152 => Err(Error::Rejected("enheten finns inte på kontot".into())),
-        160 => Err(Error::Rejected(
-            "enheten kan inte tryckas på, är det en Bot?".into(),
-        )),
+        160 => Err(Error::Rejected("enheten kan inte tryckas på, är det en Bot?".into())),
         161 => Err(Error::Rejected("Boten är offline".into())),
         171 => Err(Error::Rejected("SwitchBot-hubben är offline".into())),
         // The docs say "device states not synchronized", so the press may have happened.
@@ -182,22 +165,13 @@ mod tests {
 
     #[test]
     fn signature_matches_independent_value() {
-        let c = Credentials {
-            token: "token".into(),
-            secret: "secret".into(),
-        };
-        assert_eq!(
-            sign(&c, "1700000000000", "nonce"),
-            "Ho/pm1Q6hyf9kroxzCu/cSBo7lGKad4tesq6eb2CpUg="
-        );
+        let c = Credentials { token: "token".into(), secret: "secret".into() };
+        assert_eq!(sign(&c, "1700000000000", "nonce"), "Ho/pm1Q6hyf9kroxzCu/cSBo7lGKad4tesq6eb2CpUg=");
     }
 
     #[test]
     fn debug_hides_secrets() {
-        let c = Credentials {
-            token: "abc".into(),
-            secret: "def".into(),
-        };
+        let c = Credentials { token: "abc".into(), secret: "def".into() };
         let text = format!("{c:?}");
         assert!(!text.contains("abc") && !text.contains("def"));
     }

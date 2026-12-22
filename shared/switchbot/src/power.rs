@@ -26,16 +26,12 @@ impl Config {
         let Some(text) = secrets.get(SECRET_NAME)? else {
             return Ok(None);
         };
-        serde_json::from_str(&text)
-            .map(Some)
-            .context("sparade SwitchBot-uppgifter är trasiga")
+        serde_json::from_str(&text).map(Some).context("sparade SwitchBot-uppgifter är trasiga")
     }
 
     pub fn save(&self, secrets: &Secrets) -> Result<()> {
         anyhow::ensure!(
-            !self.credentials.token.is_empty()
-                && !self.credentials.secret.is_empty()
-                && !self.device_id.is_empty(),
+            !self.credentials.token.is_empty() && !self.credentials.secret.is_empty() && !self.device_id.is_empty(),
             "token, secret och device_id måste alla vara ifyllda"
         );
         secrets.set(SECRET_NAME, &serde_json::to_string(self)?)
@@ -64,11 +60,9 @@ impl fmt::Display for PressError {
                 f.write_str("datorn känner inte igen den här enheten, parkoppla igen")
             }
             PressError::NotOff(_) => f.write_str("datorn är redan på, ett tryck kan stänga av den"),
-            PressError::JustPressed { wait } => write!(
-                f,
-                "Boten tryckte nyss och datorn kan hålla på att starta, vänta {} s",
-                wait.as_secs().max(1)
-            ),
+            PressError::JustPressed { wait } => {
+                write!(f, "Boten tryckte nyss och datorn kan hålla på att starta, vänta {} s", wait.as_secs().max(1))
+            }
             PressError::SwitchBot(e) => e.fmt(f),
             PressError::Internal(e) => write!(f, "{e:#}"),
         }
@@ -82,9 +76,7 @@ pub struct PressLog(PathBuf);
 
 impl PressLog {
     pub fn open() -> Result<Self> {
-        let dir = dirs::state_dir()
-            .or_else(dirs::data_local_dir)
-            .context("hittar ingen mapp för tillstånd")?;
+        let dir = dirs::state_dir().or_else(dirs::data_local_dir).context("hittar ingen mapp för tillstånd")?;
         Ok(Self(dir.join("vrcu").join("last-press")))
     }
 
@@ -114,12 +106,7 @@ impl PressLog {
 /// Presses the Bot once, if `state` (a fresh check) and the press log allow it.
 ///
 /// Only pass `Off` in place of `Unknown` when the user has said that the PC is off.
-pub fn press_once(
-    state: HostState,
-    log: &PressLog,
-    client: &Client,
-    device_id: &str,
-) -> Result<(), PressError> {
+pub fn press_once(state: HostState, log: &PressLog, client: &Client, device_id: &str) -> Result<(), PressError> {
     if state != HostState::Off {
         return Err(PressError::NotOff(state));
     }

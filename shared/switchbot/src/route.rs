@@ -27,12 +27,7 @@ pub fn link_dir() -> Result<PathBuf> {
 }
 
 enum Way {
-    Peer {
-        service: vrcu_link::Link,
-        id: EndpointId,
-        control: Forward,
-        runtime: Handle,
-    },
+    Peer { service: vrcu_link::Link, id: EndpointId, control: Forward, runtime: Handle },
     Direct(SocketAddr),
 }
 
@@ -49,22 +44,10 @@ impl Route {
             let listen = free.local_addr()?;
             drop(free);
             let port = crate::host::CONTROL_PORT;
-            let control = Forward {
-                proto: Proto::Tcp,
-                listen,
-                port,
-            };
-            service
-                .forward(id, control)
-                .await
-                .context("parkoppla igen")?;
+            let control = Forward { proto: Proto::Tcp, listen, port };
+            service.forward(id, control).await.context("parkoppla igen")?;
             let runtime = runtime.clone();
-            Ok(Self(Way::Peer {
-                service,
-                id,
-                control,
-                runtime,
-            }))
+            Ok(Self(Way::Peer { service, id, control, runtime }))
         })
     }
 
@@ -104,28 +87,18 @@ impl Route {
 
     /// The host has removed this device, so trying again is no use.
     pub fn not_paired(&self) -> bool {
-        self.status()
-            .is_some_and(|s| !s.connected && s.problem == Some(NOT_PAIRED))
+        self.status().is_some_and(|s| !s.connected && s.problem == Some(NOT_PAIRED))
     }
 
     /// Opens a stream to the control channel.
     pub async fn control(&self) -> Result<TcpStream> {
         let address = match &self.0 {
             Way::Direct(address) => *address,
-            Way::Peer {
-                service,
-                id,
-                control,
-                ..
-            } => {
+            Way::Peer { service, id, control, .. } => {
                 // The local port always accepts, so wait for the host itself.
                 let connected = service.wait_connected(*id, CONNECT_TIMEOUT).await;
                 let problem = || self.status().and_then(|s| s.problem);
-                anyhow::ensure!(
-                    connected,
-                    "{}",
-                    problem().map_or("datorn svarar inte", explain)
-                );
+                anyhow::ensure!(connected, "{}", problem().map_or("datorn svarar inte", explain));
                 control.listen
             }
         };
@@ -158,10 +131,7 @@ impl Route {
 
     /// Tells the host that this device leaves, instead of letting it time out. Blocks.
     pub fn close(self) {
-        if let Way::Peer {
-            service, runtime, ..
-        } = self.0
-        {
+        if let Way::Peer { service, runtime, .. } = self.0 {
             runtime.block_on(service.stop());
         }
     }
@@ -179,13 +149,11 @@ fn judge(status: &Status, waited: Duration) -> Option<HostState> {
     match status.presence {
         Presence::Offline => Some(HostState::Off),
         Presence::Online if why.is_some() || waited > PRESENCE_TIMEOUT => {
-            Some(HostState::OnButUnreachable(
-                why.unwrap_or_else(|| "datorn är på men svarar inte".into()),
-            ))
+            Some(HostState::OnButUnreachable(why.unwrap_or_else(|| "datorn är på men svarar inte".into())))
         }
-        Presence::Unknown if why.is_some() && waited > SETTLE || waited > PRESENCE_TIMEOUT => Some(
-            HostState::Unknown(why.unwrap_or_else(|| explain("no_server").into())),
-        ),
+        Presence::Unknown if why.is_some() && waited > SETTLE || waited > PRESENCE_TIMEOUT => {
+            Some(HostState::Unknown(why.unwrap_or_else(|| explain("no_server").into())))
+        }
         _ => None,
     }
 }
@@ -197,9 +165,7 @@ fn explain(problem: &str) -> &str {
             "datorn är på, men nätverken släpper inte fram en direkt anslutning. \
              Slå på UPnP i routern hemma, eller öppna UDP-port 47801 till datorn"
         }
-        "udp_blocked" => {
-            "nätverket du är på blockerar den trafik som behövs, prova ett annat nätverk"
-        }
+        "udp_blocked" => "nätverket du är på blockerar den trafik som behövs, prova ett annat nätverk",
         NOT_PAIRED => "datorn känner inte igen den här klienten, parkoppla igen",
         "no_server" => "anslutningsservern svarar inte, kontrollera nätverket",
         other => other,
@@ -213,9 +179,7 @@ pub fn explain_pairing(error: &anyhow::Error) -> String {
             "wrong PIN" | "the pairing code is wrong or has expired" => {
                 "koden är fel eller har gått ut, ta fram en ny i datorns app"
             }
-            "the pairing code has 10 digits" | "the pairing code has digits only" => {
-                "koden ska ha tio siffror"
-            }
+            "the pairing code has 10 digits" | "the pairing code has digits only" => "koden ska ha tio siffror",
             "the host is not in pairing mode" => "ta fram en ny kod i datorns app",
             "too many attempts, wait a minute" => "för många försök, vänta en minut",
             "that address is not our server" | "the server address is not valid" => {
@@ -238,15 +202,7 @@ mod tests {
     fn status(presence: Presence, problem: Option<&'static str>) -> Status {
         let id = vrcu_link::iroh::SecretKey::from_bytes(&[1; 32]).public();
         let name = String::new();
-        Status {
-            id,
-            name,
-            presence,
-            connected: false,
-            problem,
-            address: None,
-            rtt_ms: None,
-        }
+        Status { id, name, presence, connected: false, problem, address: None, rtt_ms: None }
     }
 
     #[test]
@@ -254,44 +210,21 @@ mod tests {
         let late = PRESENCE_TIMEOUT * 2;
         for waited in [Duration::ZERO, late] {
             for presence in [Presence::Online, Presence::Unknown] {
-                for problem in [
-                    None,
-                    Some("no_direct_path"),
-                    Some("udp_blocked"),
-                    Some("no_server"),
-                    Some(NOT_PAIRED),
-                ] {
-                    assert_ne!(
-                        judge(&status(presence, problem), waited),
-                        Some(HostState::Off)
-                    );
+                for problem in [None, Some("no_direct_path"), Some("udp_blocked"), Some("no_server"), Some(NOT_PAIRED)]
+                {
+                    assert_ne!(judge(&status(presence, problem), waited), Some(HostState::Off));
                 }
             }
-            assert_eq!(
-                judge(&status(Presence::Offline, None), waited),
-                Some(HostState::Off)
-            );
+            assert_eq!(judge(&status(Presence::Offline, None), waited), Some(HostState::Off));
         }
     }
 
     #[test]
     fn a_host_that_is_on_but_unreachable_is_not_ready() {
-        let blocked = judge(
-            &status(Presence::Online, Some("no_direct_path")),
-            Duration::ZERO,
-        );
+        let blocked = judge(&status(Presence::Online, Some("no_direct_path")), Duration::ZERO);
         assert!(matches!(blocked, Some(HostState::OnButUnreachable(why)) if why.contains("47801")));
         assert_eq!(judge(&status(Presence::Online, None), Duration::ZERO), None);
-        assert_eq!(
-            judge(
-                &status(Presence::Unknown, Some("no_server")),
-                Duration::ZERO
-            ),
-            None
-        );
-        assert_eq!(
-            judge(&status(Presence::Online, Some(NOT_PAIRED)), Duration::ZERO),
-            Some(HostState::NotPaired)
-        );
+        assert_eq!(judge(&status(Presence::Unknown, Some("no_server")), Duration::ZERO), None);
+        assert_eq!(judge(&status(Presence::Online, Some(NOT_PAIRED)), Duration::ZERO), Some(HostState::NotPaired));
     }
 }

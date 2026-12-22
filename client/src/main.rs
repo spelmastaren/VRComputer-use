@@ -25,11 +25,7 @@ const LATENCY_INTERVAL: Duration = Duration::from_secs(10);
 
 /// Styr värddatorn med den här datorns mus och tangentbord.
 #[derive(Parser)]
-#[command(
-    version,
-    args_conflicts_with_subcommands = true,
-    subcommand_negates_reqs = true
-)]
+#[command(version, args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
@@ -105,15 +101,8 @@ fn run(options: Run) -> Result<u8> {
     });
 
     let route = Arc::new(route);
-    let settings = Settings {
-        host,
-        route: route.clone(),
-        video,
-    };
-    let output = Output {
-        secrets,
-        latency_shown: Mutex::new(None),
-    };
+    let settings = Settings { host, route: route.clone(), video };
+    let output = Output { secrets, latency_shown: Mutex::new(None) };
     let exit = runtime.block_on(session::run(settings, capture, &output, shutdown()));
     if let Ok(route) = Arc::try_unwrap(route) {
         route.close();
@@ -141,15 +130,9 @@ fn pair(code: &str, server: Option<String>) -> Result<()> {
     let paired = runtime
         .block_on(vrcu_link::pair(&dir, &computer_name(), &place, code))
         .map_err(|e| anyhow::anyhow!("kunde inte parkoppla: {}", explain_pairing(&e)))?;
-    let extra: Extra =
-        serde_json::from_value(paired.extra).context("datorns app är för gammal, uppdatera den")?;
-    PairedHost {
-        id: paired.id.to_string(),
-        token: extra.token,
-        cert_sha256: extra.cert_sha256,
-        sunshine_ports: vec![],
-    }
-    .save(&Secrets::open()?)
+    let extra: Extra = serde_json::from_value(paired.extra).context("datorns app är för gammal, uppdatera den")?;
+    PairedHost { id: paired.id.to_string(), token: extra.token, cert_sha256: extra.cert_sha256, sunshine_ports: vec![] }
+        .save(&Secrets::open()?)
 }
 
 /// Looks for the host on this network, where no server is needed.
@@ -176,10 +159,7 @@ impl Observer for Output {
         let mut shown = self.latency_shown.lock().unwrap();
         if shown.is_none_or(|at| at.elapsed() >= LATENCY_INTERVAL) {
             *shown = Some(Instant::now());
-            println!(
-                "Svarstid för styrningen: {:.0} ms",
-                round_trip.as_secs_f64() * 1000.0
-            );
+            println!("Svarstid för styrningen: {:.0} ms", round_trip.as_secs_f64() * 1000.0);
         }
     }
 
@@ -191,18 +171,13 @@ impl Observer for Output {
 }
 
 fn runtime() -> Result<Runtime> {
-    Ok(tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()?)
+    Ok(tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?)
 }
 
 /// The system asks the client to end, for example with the emergency shortcut in Sway.
 async fn shutdown() {
-    let (Ok(mut terminate), Ok(mut interrupt)) = (
-        signal(SignalKind::terminate()),
-        signal(SignalKind::interrupt()),
-    ) else {
+    let (Ok(mut terminate), Ok(mut interrupt)) = (signal(SignalKind::terminate()), signal(SignalKind::interrupt()))
+    else {
         return std::future::pending().await;
     };
     tokio::select! {
