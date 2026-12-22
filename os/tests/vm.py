@@ -12,6 +12,8 @@ root shell on the serial port, enabled only for this start, checks the result.
 """
 
 import argparse
+import datetime
+import hashlib
 import json
 import os
 import re
@@ -20,6 +22,7 @@ import socket
 import subprocess
 import tempfile
 import time
+import zoneinfo
 from pathlib import Path
 
 KVM = os.access("/dev/kvm", os.W_OK)
@@ -27,6 +30,7 @@ SLOW = 1 if KVM else 8
 PASSWORD = "testlosen1"
 FIRMWARE = [("/usr/share/OVMF/OVMF_CODE_4M.fd", "/usr/share/OVMF/OVMF_VARS_4M.fd"),
             ("/usr/share/edk2/x64/OVMF_CODE.4m.fd", "/usr/share/edk2/x64/OVMF_VARS.4m.fd")]
+SWEDEN = zoneinfo.ZoneInfo("Europe/Stockholm")
 KERNEL_EXTRA = "systemd.debug_shell=ttyS0"
 
 
@@ -42,10 +46,11 @@ def connect(path):
 
 
 class Machine:
-    def __init__(self, disk, work, pictures):
+    def __init__(self, disk, internal, work, pictures):
         self.pictures = pictures
         code, variables = next(f for f in FIRMWARE if Path(f[0]).exists())
-        shutil.copy(variables, work / "vars.fd")
+        if not (work / "vars.fd").exists():
+            shutil.copy(variables, work / "vars.fd")
         for name in ("qmp", "serial"):
             (work / name).unlink(missing_ok=True)
         self.process = subprocess.Popen([
@@ -55,6 +60,10 @@ class Machine:
             "-drive", f"if=pflash,format=raw,file={work / 'vars.fd'}",
             "-device", "qemu-xhci", "-device", "usb-storage,drive=stick,removable=on,bootindex=0",
             "-drive", f"if=none,id=stick,format=raw,file={disk}",
+            "-drive", f"if=none,id=internal,format=raw,file={internal}",
+            "-device", "nvme,drive=internal,serial=internal",
+            # Like Windows, the computer keeps its clock in local time.
+            "-rtc", f"base={datetime.datetime.now(SWEDEN):%Y-%m-%dT%H:%M:%S}",
             "-device", "usb-kbd", "-vga", "none", "-device", "virtio-vga,xres=1280,yres=800",
             "-nic", "user,model=virtio-net-pci", "-display", "none",
             "-smbios", f"type=11,value=io.systemd.boot.kernel-cmdline-extra={KERNEL_EXTRA}",
@@ -211,10 +220,13 @@ def main():
         with disk.open("r+b") as file:
             file.truncate(image.stat().st_size + 1024**3)
 
-        first = Machine(disk, work, pictures)
+        internal = make_internal_disk(work)
+        untouched = checksum(internal)
+
+        first = Machine(disk, internal, work, pictures)
         try:
             run_first(first)
-            second = Machine(disk, work, pictures)
+            second = Machine(disk, internal, work, pictures)
             try:
                 run_second(second)
                 if arguments.host:
@@ -224,14 +236,63 @@ def main():
                     finally:
                         host.stop()
                 second.power_off()
+                expect(checksum(internal) == untouched, "datorns egen disk är exakt som före")
             finally:
                 second.process.kill()
         finally:
             first.process.kill()
 
 
+def make_internal_disk(work):
+    """A disk like one with an installed system: a file system and swap."""
+    path = work / "internal.img"
+    with path.open("wb") as file:
+        file.truncate(256 * 1024**2)
+    layout = "label: gpt\nsize=128M, type=L\ntype=S\n"
+    subprocess.run(["sfdisk", "-q", path], input=layout, text=True, check=True)
+    subprocess.run(["mkfs.ext4", "-q", "-F", "-E", f"offset={1024**2}", path, "120M"], check=True)
+    swap = work / "swap.img"
+    with swap.open("wb") as file:
+        file.truncate(100 * 1024**2)
+    subprocess.run(["mkswap", "-q", swap], check=True)
+    with path.open("r+b") as file:
+        file.seek(129 * 1024**2)
+        file.write(swap.read_bytes())
+    return path
+
+
+def checksum(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+FIRMWARE_SETTINGS = "cd /sys/firmware/efi/efivars && sha256sum $(ls | grep -v ^Loader) | sha256sum"
+
+
+def check_no_trace(vm):
+    _, disks = vm.shell("lsblk -o NAME,FSTYPE,RO,MOUNTPOINTS")
+    code, _ = vm.shell("dd if=/dev/zero of=/dev/nvme0n1p1 bs=4096 count=1 conv=fsync")
+    expect(code != 0, "det går inte att skriva till datorns egen disk", disks)
+    code, _ = vm.shell("test -b /dev/nvme0n1p2 && ! grep nvme /proc/mounts /proc/swaps")
+    expect(code == 0, "datorns disk och växlingsutrymme används inte", disks)
+    code, _ = vm.shell("touch /sys/firmware/efi/efivars/Test-8be4df61-93ca-11d2-aa0d-00e098032b8c")
+    expect(code != 0, "datorns startmeny och BIOS-inställningar är skrivskyddade")
+    # Bit 64 is STA_UNSYNC. Without it the kernel writes the time to the computer's clock.
+    _, clock = vm.shell("python3 -c \"import ctypes; b = (ctypes.c_long * 64)(); "
+                        "ctypes.CDLL(None).adjtimex(b); print('flag', bool(b[5] & 64))\"; "
+                        "timedatectl; cat /sys/class/rtc/rtc0/time")
+    expect("flag True" in clock, "datorns klocka skrivs inte om", clock)
+    rtc = re.findall(r"^(\d\d):(\d\d):\d\d\s*$", clock, re.M)[-1]
+    now = datetime.datetime.now(SWEDEN)
+    behind = (now.hour * 60 + now.minute - int(rtc[0]) * 60 - int(rtc[1])) % 1440
+    expect(min(behind, 1440 - behind) <= 2, "datorns klocka visar fortfarande svensk tid", clock)
+    _, local = vm.shell("date +shown-%H")
+    expect(f"shown-{now:%H}" in local or now.minute >= 58, "systemet visar rätt tid", local)
+
+
 def run_first(vm):
     vm.wait_for_start()
+    settings = vm.shell(FIRMWARE_SETTINGS)[1].splitlines()[-1]
+    check_no_trace(vm)
     vm.picture("1-valj-losenord")
     answer = vm.shell("vrcu-helper status; lsblk")[1]
     expect('"none"' in answer, "nytt USB-minne: ingen inloggning finns", answer)
@@ -252,6 +313,8 @@ def run_first(vm):
     expect(code != 0, "vr kan inte köra andra kommandon som root")
     time.sleep(12 * SLOW)
     vm.picture("2-lage")
+    expect(settings == vm.shell(FIRMWARE_SETTINGS)[1].splitlines()[-1],
+           "datorns startinställningar är oförändrade")
     vm.shell("echo kvar > /var/lib/vrcu/data/user/marker; sync")
     vm.power_off()
 
@@ -307,8 +370,8 @@ def run_connection(vm, host):
     vm.press("ctrl", "alt", "shift", "q")
     host.wait_until(lambda: not host.connected(), "kopplar från igen", 20)
 
-    vm.shell(f"{as_vr} QT_QPA_PLATFORM=wayland SDL_VIDEODRIVER=wayland "
-             "moonlight >/tmp/moonlight.log 2>&1 &")
+    vm.shell(f"{{ {as_vr} QT_QPA_PLATFORM=wayland SDL_VIDEODRIVER=wayland "
+             "moonlight >/tmp/moonlight.log 2>&1 & }")
     time.sleep(12 * SLOW)
     vm.picture("9-moonlight")
     code, _ = vm.shell("pgrep -x moonlight")

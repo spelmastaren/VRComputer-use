@@ -5,4 +5,5 @@ enable dbus-broker.service
 enable getty@.service
 enable systemd-resolved.service
 enable systemd-timesyncd.service
+enable vrcu-leave-no-trace.service
 disable *

@@ -145,6 +145,8 @@ class Window(Gtk.ApplicationWindow):
             self.steps.append(label(("✓ " if state == "done" else "") + name, "step", state))
         while child := self.body.get_first_child():
             self.body.remove(child)
+        # GTK would move on to "Starta om", where one Enter too many restarts the computer.
+        self.set_focus(None)
         self.body.append(label(title, "title"))
         if text:
             self.body.append(label(text, "text"))
@@ -430,25 +432,49 @@ class Window(Gtk.ApplicationWindow):
             "välj Utvecklaralternativ. Uppgifterna sparas krypterat på USB-minnet.")
         token = self.add_entry("Token", secret=True)
         secret = self.add_entry("Secret", secret=True)
-        device = self.add_entry("Enhets-ID för din Bot")
 
         def submit():
-            values = [e.get_text().strip() for e in (token, secret, device)]
-            if not all(values):
-                self.show_error("Fyll i alla tre fälten.")
+            account = [e.get_text().strip() for e in (token, secret)]
+            if not all(account):
+                self.show_error("Fyll i båda fälten.")
                 return
+            self.work(lambda: self.backend.bots(*account),
+                      lambda bots: self._show_bots(account, bots))
+
+        self.add_actions(button("Fortsätt", submit, "primary"),
+                         button("Tillbaka", self._show_mode, "quiet"))
+        self.form([token, secret], submit)
+
+    def _show_bots(self, account, bots) -> None:
+        self.start_page(Screen.SWITCHBOT_SETUP, "Vilken Bot sitter på datorns startknapp?")
+
+        def choose(device):
             # Back to the check, not straight to a press: the user decides that.
-            self.work(lambda: self.backend.configure_switchbot(*values),
+            self.work(lambda: self.backend.configure_switchbot(*account, device),
                       lambda _: self.show_screen(Screen.CHECKING))
 
-        self.add_actions(button("Spara", submit, "primary"),
-                         button("Tillbaka", self._show_mode, "quiet"))
-        self.form([token, secret, device], submit)
+        rows = [button(name, lambda d=device: choose(d)) for device, name in bots]
+        for row in rows:
+            self.body.append(row)
+            self.busy_widgets.append(row)
+        self.add_actions(button("Tillbaka", self._show_switchbot_setup, "quiet"))
+        rows[0].grab_focus()
 
     def _show_connecting(self) -> None:
         self.start_page(Screen.CONNECTING, "Anslutning öppen",
                         "Tryck Ctrl + Alt + Shift + Q för att koppla från.")
+        news = label("", "text")
+        self.body.append(news)
         self.body.append(self.error_label)
+        page = self.page
+
+        def update():
+            if page != self.page:
+                return GLib.SOURCE_REMOVE
+            news.set_label(self.backend.client_lines())
+            return GLib.SOURCE_CONTINUE
+
+        GLib.timeout_add(1000, update)
         self.work(self.flow.connect, self.show_screen)
 
 

@@ -31,6 +31,9 @@ class Demo(Backend):
     def wifi_networks(self):
         return NETWORKS
 
+    def client_lines(self):
+        return "Ansluten till SPELDATORN.\nSvarstid för styrningen: 4 ms"
+
     def setting(self, name):
         return ""
 
@@ -56,6 +59,7 @@ def window(app, backend):
 ui.Window = window
 special = [
     ("confirm_off", lambda w: w._show_confirm_off()),
+    ("bots", lambda w: w._show_bots(["t", "s"], [("1", "Speldatorn"), ("2", "Lampan")])),
     ("forgotten", lambda w: w._show_forgotten()),
     ("wifi_password", lambda w: w._show_wifi_password(NETWORKS[0])),
     ("login_error", lambda w: (w._show_login(), w.show_error("Fel lösenord."))),

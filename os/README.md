@@ -13,7 +13,9 @@ anslutningen till värddatorn. Det körs från ett USB-minne.
    också serveradressen som står bredvid koden.
 5. **Anslut.** Bilden, musen och tangentbordet kopplas till värddatorn. När du kopplar från kommer du tillbaka till lägesvalet.
 
-Datorns egen hårddisk används aldrig.
+Datorn lämnas som den var. Systemet skrivskyddar datorns egna diskar och BIOS-inställningar när det
+startar, använder inte växlingsutrymmet där och skriver inte om datorns klocka. Dra ut USB-minnet när
+datorn är avstängd, så startar den som vanligt.
 
 ## Var uppgifterna finns
 
@@ -40,7 +42,13 @@ testversion.
 
 1. Skriv `.iso`-filen till ett USB-minne på minst 8 GB med Rufus (välj **DD-läge**), balenaEtcher
    eller `dd`. Minnet raderas.
-2. Stäng av Secure Boot i datorns BIOS och starta från USB-minnet. Datorn måste ha UEFI.
+2. Ändra detta en gång i datorns BIOS. Datorn måste ha UEFI.
+   - **Secure Boot: av.** Använder datorn BitLocker eller enhetskryptering, spara först
+     återställningsnyckeln från <https://account.microsoft.com/devices/recoverykey>. Windows kan fråga
+     efter den.
+   - **USB först i startordningen**, före Windows Boot Manager. Då startar systemet av sig självt när
+     minnet sitter i.
+   - **Fast Boot: av**, om USB-minnet inte hittas.
 3. Välj lösenord, anslut till wifi och starta om. Kontrollera att lösenordet och nätverket finns kvar.
 
 ## Begränsningar

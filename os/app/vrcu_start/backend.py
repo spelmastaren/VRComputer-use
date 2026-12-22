@@ -206,7 +206,6 @@ class Backend:
             "XDG_CONFIG_HOME": str(self.user_data / "config"),
             "XDG_DATA_HOME": str(self.user_data / "data"),
             "XDG_STATE_HOME": str(self.user_data / "state"),
-            "VRCU_SECRET_STORE": "file",
             # There is no X server, so Moonlight must use Wayland.
             "QT_QPA_PLATFORM": "wayland",
             "SDL_VIDEODRIVER": "wayland",
@@ -285,6 +284,23 @@ class Backend:
         except ValueError:
             return PressResult(Press.FAILED, message)
 
+    def bots(self, token: str, secret: str) -> list[tuple[str, str]]:
+        """The user's Bots as (id, name)."""
+        request = json.dumps({"token": token, "secret": secret})
+        try:
+            done = subprocess.run(
+                ["vrcu-power", "bots"], env=self._environment(), input=request,
+                capture_output=True, text=True, timeout=40, check=False,
+            )
+        except subprocess.TimeoutExpired as error:
+            raise BackendError("SwitchBot svarade inte. Försök igen.") from error
+        if done.returncode != 0:
+            raise BackendError(last_line(done.stderr, "SwitchBot kunde inte nås."))
+        found = json.loads(done.stdout)
+        if not found:
+            raise BackendError("Det finns ingen Bot på det här SwitchBot-kontot.")
+        return [(bot["device_id"], bot["device_name"]) for bot in found]
+
     def configure_switchbot(self, token: str, secret: str, device_id: str) -> None:
         request = json.dumps({"token": token, "secret": secret, "device_id": device_id})
         done = subprocess.run(
@@ -294,8 +310,20 @@ class Backend:
         if done.returncode != 0:
             raise BackendError(last_line(done.stderr, "Uppgifterna kunde inte sparas."))
 
+    @property
+    def _client_log(self) -> Path:
+        return self.user_data / "state" / "vrcu-client.log"
+
+    def client_lines(self, count: int = 5) -> str:
+        """The latest the client has to say while it runs."""
+        try:
+            lines = self._client_log.read_text(errors="replace").strip().splitlines()
+        except OSError:
+            return ""
+        return "\n".join(lines[-count:])
+
     def run_client(self, mode: str) -> tuple[int, str]:
-        log = self.user_data / "state" / "vrcu-client.log"
+        log = self._client_log
         log.parent.mkdir(parents=True, exist_ok=True)
         try:
             with log.open("w") as output, self.key_in_use:

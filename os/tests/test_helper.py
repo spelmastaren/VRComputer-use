@@ -43,6 +43,14 @@ def test_free_space_counts_the_whole_stick_not_the_old_table(helper):
     assert helper.free_bytes(image + 1024**3, table) == 1022 * 1024**2
 
 
+def test_everything_but_the_stick_is_protected(helper):
+    devices = [disk("sda"), part("sda1", "sda", uuid=UUID), disk("nvme0n1"),
+               part("nvme0n1p1", "nvme0n1"), disk("zram0"), disk("loop0", type="loop")]
+    internal = ["/dev/nvme0n1", "/dev/nvme0n1p1"]
+    assert helper.disks_to_protect(devices, UUID) == internal
+    assert helper.disks_to_protect(devices, None) == ["/dev/sda", "/dev/sda1", *internal]
+
+
 def test_iso_uuid(helper):
     assert helper.iso_uuid(f"a=b archisosearchuuid={UUID} quiet") == UUID
     assert helper.iso_uuid("notarchisosearchuuid=x") is None

@@ -107,7 +107,9 @@ def test_secrets_never_become_arguments(commands, tmp_path):
     backend.create_login("hemligt-1")
     backend.wifi_connect(module.Wifi("Hemma", 1, "WPA2"), "hemligt-1")
     backend.configure_switchbot("hemligt-1", "hemligt-1", "id")
-    assert len(calls) == 4
+    answer["stdout"] = '[{"device_id": "A1", "device_name": "Start", "device_type": "Bot"}]'
+    assert backend.bots("hemligt-1", "hemligt-1") == [("A1", "Start")]
+    assert len(calls) == 5
     for args, kwargs in calls:
         assert "hemligt" not in " ".join(args)
         assert "hemligt-1" in kwargs["input"]
@@ -138,3 +140,17 @@ def test_client_runs_with_encrypted_storage_and_reports_its_last_line(tmp_path, 
 def test_a_setting_that_cannot_be_saved_does_not_stop_the_user(tmp_path):
     (tmp_path / "config").write_text("a file where a folder should be")
     Backend(tmp_path).save_setting("last_mode", "vr")
+
+
+def test_an_account_without_bots_is_explained(commands, tmp_path):
+    commands[1]["stdout"] = "[]"
+    with pytest.raises(BackendError, match="ingen Bot"):
+        Backend(tmp_path).bots("t", "s")
+
+
+def test_the_latest_client_lines_are_available_while_it_runs(tmp_path):
+    backend = Backend(tmp_path)
+    assert backend.client_lines() == ""
+    backend._client_log.parent.mkdir(parents=True)
+    backend._client_log.write_text("ett\ntvå\ntre\n")
+    assert backend.client_lines(2) == "två\ntre"

@@ -6,7 +6,7 @@ object; on failure it is {"error": text} and the exit code is 1.
 
 Storage: login data, wifi passwords and the client's keys live on one LUKS partition named
 vrcu-data, on the USB stick the system was started from. No other disk is ever
-written to.
+written to: `protect` makes them read-only when the system starts.
 """
 
 import json
@@ -25,6 +25,7 @@ CONNECTIONS = Path("/etc/NetworkManager/system-connections")
 MINIMUM_BYTES = 256 * 1024 * 1024
 MAXIMUM_SIZE = "4GiB"
 VR_UID = 1000
+EFI_SETTINGS = Path("/sys/firmware/efi/efivars")
 
 
 class Failure(Exception):
@@ -85,6 +86,34 @@ def boot_disk_and_partition():
         if device.get("pkname") == disk["name"] and device.get("partlabel") == LABEL:
             return disk, device
     return disk, None
+
+
+# Leaving the computer as it was
+
+
+def disks_to_protect(devices, wanted_uuid):
+    """Every disk and partition that is not on the USB stick.
+
+    Without a stick to point at, that is all of them.
+    """
+    stick = find_boot_disk(devices, wanted_uuid)
+    names = {d["name"] for d in devices if d["type"] == "disk" and d is not stick}
+    names -= {name for name in names if name.startswith(("zram", "ram", "loop"))}
+    return [d["path"] for d in devices if d["name"] in names or d.get("pkname") in names]
+
+
+def protect():
+    """Refuse writes to the internal disks and to the firmware's settings."""
+    devices = list_devices()
+    failed = []
+    for path in disks_to_protect(devices, iso_uuid(Path("/proc/cmdline").read_text())):
+        if run("blockdev", "--setro", path, check=False).returncode != 0:
+            failed.append(path)
+    if os.path.ismount(EFI_SETTINGS):
+        run("mount", "-o", "remount,ro", str(EFI_SETTINGS))
+    if failed:
+        raise Failure("Kunde inte skrivskydda " + ", ".join(failed))
+    return {}
 
 
 # Storage
@@ -273,7 +302,7 @@ def wifi(request):
 
 
 def main(argv):
-    without_input = {"status": status, "temporary": temporary}
+    without_input = {"status": status, "temporary": temporary, "protect": protect}
     with_password = {"create": create, "replace": replace, "unlock": unlock}
     os.umask(0o077)
     try:
