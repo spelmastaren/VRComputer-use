@@ -1,20 +1,23 @@
 #!/usr/bin/python3
 """Start the finished image as a USB stick in a virtual PC and log in twice.
 
-    vm.py <image.iso> <folder for pictures>
+    vm.py <image.iso> <folder for pictures> [--host <folder>]
+
+The folder holds vrcu-host and vrcu-server built for this computer. With them
+the virtual PC also pairs with a pretend host and controls it.
 
 Needs qemu-system-x86_64, OVMF and disk space for one copy of the
 image. The password is typed on the virtual keyboard, like a person would. A
 root shell on the serial port, enabled only for this start, checks the result.
 """
 
+import argparse
 import json
 import os
 import re
 import shutil
 import socket
 import subprocess
-import sys
 import tempfile
 import time
 from pathlib import Path
@@ -115,10 +118,14 @@ class Machine:
         self.wait_for("pgrep -f bin/vrcu-start && echo UI-''UPPE", "UI-UPPE", 120)
         time.sleep(5 * SLOW)
 
+    def press(self, *keys):
+        self.command("send-key", keys=[{"type": "qcode", "data": key} for key in keys])
+        time.sleep(0.15 * SLOW)
+
     def type(self, text):
-        for key in [{"\n": "ret", "\t": "tab"}.get(c, c) for c in text]:
-            self.command("send-key", keys=[{"type": "qcode", "data": key}])
-            time.sleep(0.15 * SLOW)
+        special = {"\n": ["ret"], ".": ["dot"], ":": ["shift", "dot"], "-": ["slash"]}
+        for char in text:
+            self.press(*special.get(char, [char]))
 
     def picture(self, name):
         self.command("screendump", filename=str(self.pictures / f"{name}.png"), format="png")
@@ -128,6 +135,61 @@ class Machine:
         self.process.wait(timeout=90 * SLOW)
 
 
+class PretendHost:
+    """The real host app in mock mode and the real server, on this computer."""
+
+    def __init__(self, programs, work):
+        self.programs, self.data = programs.resolve(), work / "host"
+        self.log_file = work / "host.log"
+        # The address of this computer, as seen from both itself and the virtual PC.
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("192.0.2.1", 9))
+            address = probe.getsockname()[0]
+        environment = os.environ | {"VRCU_ADDRESS": address, "VRCU_DATA": str(work / "server")}
+        (work / "server").mkdir()
+        self.server = subprocess.Popen([self.programs / "vrcu-server"], env=environment)
+        self.host = None
+        self.start()
+        self.run("server", work / "server" / "setup-code")
+
+    def start(self):
+        with self.log_file.open("a") as log:
+            self.host = subprocess.Popen(
+                [self.programs / "vrcu-host", "run", "--mock", "--data-dir", self.data],
+                stdout=log, stderr=log)
+        time.sleep(3)
+
+    def run(self, command, *arguments):
+        return subprocess.run(
+            [self.programs / "vrcu-host", command, "--data-dir", self.data, *arguments],
+            check=True, capture_output=True, text=True).stdout
+
+    def pairing(self):
+        out = self.run("pair")
+        print(out, flush=True)
+        return re.search(r"Code: ([\d ]+\d)", out).group(1), re.search(r"Server: (\S+)", out).group(1)
+
+    def connected(self):
+        return any(d["connected"] for d in json.loads(self.run("status"))["devices"])
+
+    def wait_until(self, condition, message, timeout=60):
+        end = time.monotonic() + timeout * SLOW
+        while time.monotonic() < end:
+            if condition():
+                expect(True, message)
+                return
+            time.sleep(1)
+        expect(False, message, self.log_file.read_text()[-4000:])
+
+    def stop_host(self):
+        self.host.terminate()
+        self.host.wait(10)
+
+    def stop(self):
+        for process in (self.host, self.server):
+            process.kill()
+
+
 def expect(condition, message, details=""):
     print(("ok   " if condition else "FEL  ") + message, flush=True)
     if not condition:
@@ -135,7 +197,12 @@ def expect(condition, message, details=""):
 
 
 def main():
-    image, pictures = Path(sys.argv[1]), Path(sys.argv[2]).resolve()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("image", type=Path)
+    parser.add_argument("pictures", type=Path)
+    parser.add_argument("--host", type=Path)
+    arguments = parser.parse_args()
+    image, pictures = arguments.image, arguments.pictures.resolve()
     pictures.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=os.environ.get("VM_DIR")) as folder:
         work = Path(folder)
@@ -150,6 +217,13 @@ def main():
             second = Machine(disk, work, pictures)
             try:
                 run_second(second)
+                if arguments.host:
+                    host = PretendHost(arguments.host, work)
+                    try:
+                        run_connection(second, host)
+                    finally:
+                        host.stop()
+                second.power_off()
             finally:
                 second.process.kill()
         finally:
@@ -197,7 +271,49 @@ def run_second(vm):
     expect(True, "läget Tillsammans med VR valdes med Enter")
     time.sleep(5 * SLOW)
     vm.picture("4-datorn")
-    vm.power_off()
+
+
+def run_connection(vm, host):
+    # Without a paired host the mode screen has led to the pairing screen.
+    as_vr = "sudo -u vr env XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-1 "
+    code, server = host.pairing()
+    vm.type(code.replace(" ", "") + "\n" + server)
+    vm.picture("5-para-ihop")
+    vm.type("\n")
+    try:
+        host.wait_until(host.connected, "ihopparad och ansluten till värden")
+    except SystemExit:
+        vm.picture("fel")
+        print(vm.shell("cat /var/lib/vrcu/data/user/state/vrcu-client.log")[1])
+        raise
+    time.sleep(3 * SLOW)
+    vm.picture("6-ansluten")
+    vm.press("h")
+    host.wait_until(lambda: "scancode: 35" in host.log_file.read_text(),
+                    "en tangent på klienten kommer fram till värden", 15)
+    vm.press("ctrl", "alt", "shift", "q")
+    host.wait_until(lambda: not host.connected(), "Ctrl+Alt+Shift+Q kopplar från", 20)
+    time.sleep(3 * SLOW)
+    vm.picture("7-tillbaka")
+
+    host.stop_host()
+    vm.type("\n")
+    time.sleep(35 * SLOW)
+    vm.picture("8-vard-avstangd")
+    host.start()
+    vm.press("tab")
+    vm.press("ret")
+    host.wait_until(host.connected, "ansluter utan ny parkoppling när värden är igång igen")
+    vm.press("ctrl", "alt", "shift", "q")
+    host.wait_until(lambda: not host.connected(), "kopplar från igen", 20)
+
+    vm.shell(f"{as_vr} QT_QPA_PLATFORM=wayland SDL_VIDEODRIVER=wayland "
+             "moonlight >/tmp/moonlight.log 2>&1 &")
+    time.sleep(12 * SLOW)
+    vm.picture("9-moonlight")
+    code, _ = vm.shell("pgrep -x moonlight")
+    expect(code == 0, "Moonlight, som visar bilden, startar", vm.shell("cat /tmp/moonlight.log")[1])
+    vm.shell("pkill -x moonlight")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 # Arch-systemet
 
-Ett USB-minne som startar en dator direkt in i anslutningen till värddatorn:
+Klienten i projektet: ett eget operativsystem, byggt på Arch Linux, som startar en dator direkt in i
+anslutningen till värddatorn. Det körs från ett USB-minne.
 
 1. **Logga in.** Första gången väljer du ett lösenord.
 2. **Nätverk.** Välj wifi. Hoppas över om en kabel eller ett sparat nätverk redan fungerar.
@@ -10,7 +11,7 @@ Ett USB-minne som startar en dator direkt in i anslutningen till värddatorn:
    vanligt på ett annat nätverk, måste du först bekräfta att datorn är av.
    Första gången paras datorerna ihop med en kod som värdappen visar. På ett annat nätverk behövs
    också serveradressen som står bredvid koden.
-5. **Anslut.** Klientappen öppnas. När du kopplar från kommer du tillbaka till lägesvalet.
+5. **Anslut.** Bilden, musen och tangentbordet kopplas till värddatorn. När du kopplar från kommer du tillbaka till lägesvalet.
 
 Datorns egen hårddisk används aldrig.
 
@@ -18,7 +19,7 @@ Datorns egen hårddisk används aldrig.
 
 Vid första starten skapas en LUKS-krypterad partition, `vrcu-data`, på det lediga utrymmet på samma
 USB-minne. Inloggningslösenordet låser upp den. Där sparas wifi-lösenord, SwitchBot-uppgifter och
-klientappens nycklar. Inget av det finns i repot eller i avbilden. Ett glömt lösenord kan inte
+nycklarna till värddatorn. Inget av det finns i repot eller i avbilden. Ett glömt lösenord kan inte
 återställas, bara ersättas, och då raderas uppgifterna. Att skriva en ny avbild till minnet kan också
 göra att de försvinner.
 
@@ -31,8 +32,9 @@ På en dator med Docker:
 Avbilden hamnar i `os/out/`. GitHub bygger den också för varje pull request och startar den i en
 virtuell dator (`.github/workflows/os-image.yml`). Där ligger den som filen `vrcu-os`.
 
-Klientappen och `vrcu-power` byggs in när `client/`, `shared/switchbot/` och `shared/link/` finns i repot. Till
-dess används ersättare från `placeholder/`, och skärmarna visar att det är en testversion.
+Anslutningsdelen kommer från `client/` och `shared/`. Ligger de någon annanstans anges mappen med
+`CLIENT_SOURCE`. Saknas de används ersättare från `placeholder/`, och skärmarna visar att det är en
+testversion.
 
 ## Prova på riktig hårdvara
 
@@ -58,4 +60,5 @@ dess används ersättare från `placeholder/`, och skärmarna visar att det är 
 | `profile/` | archiso-profilen |
 
 Tester: `python3 -m pytest os/tests`. Bilder av alla skärmar: `os/tests/screens.sh <mapp>`. Hela
-avbilden i en virtuell dator: `os/tests/vm.py <avbild.iso> <mapp>`.
+avbilden i en virtuell dator: `os/tests/vm.py <avbild.iso> <mapp>`. Med `--host <mapp>`, där
+`vrcu-host` och `vrcu-server` ligger, provas också parkoppling och styrning mot en låtsasvärd.

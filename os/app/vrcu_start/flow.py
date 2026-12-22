@@ -148,5 +148,5 @@ class Flow:
             return Screen.MODE
         if code == Host.NOT_PAIRED.value:
             return Screen.PAIR
-        self.error = message or f"Klientappen avslutades med felkod {code}."
+        self.error = message or f"Anslutningen avslutades med felkod {code}."
         return Screen.FAILED

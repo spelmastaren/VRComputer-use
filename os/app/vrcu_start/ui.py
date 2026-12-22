@@ -97,7 +97,7 @@ class Window(Gtk.ApplicationWindow):
 
     @staticmethod
     def _notice() -> Gtk.Widget:
-        notice = label("Testversion: klientappen ingår inte än, så det går inte att ansluta.",
+        notice = label("Testversion utan anslutningsdelen, så det går inte att ansluta.",
                        "notice")
         notice.set_halign(Gtk.Align.CENTER)
         return notice

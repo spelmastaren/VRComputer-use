@@ -207,6 +207,9 @@ class Backend:
             "XDG_DATA_HOME": str(self.user_data / "data"),
             "XDG_STATE_HOME": str(self.user_data / "state"),
             "VRCU_SECRET_STORE": "file",
+            # There is no X server, so Moonlight must use Wayland.
+            "QT_QPA_PLATFORM": "wayland",
+            "SDL_VIDEODRIVER": "wayland",
         }
 
     def check_host(self) -> Host:

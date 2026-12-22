@@ -1,10 +1,10 @@
 name: Arch-systemet
 on:
   pull_request:
-    paths: ["os/**", "client/**", "shared/**", ".github/workflows/os-image.yml"]
+    paths: ["os/**", "client/**", "shared/**", "server/**", ".github/workflows/os-image.yml"]
   push:
     branches: [main]
-    paths: ["os/**", "client/**", "shared/**", ".github/workflows/os-image.yml"]
+    paths: ["os/**", "client/**", "shared/**", "server/**", ".github/workflows/os-image.yml"]
   workflow_dispatch:
 
 permissions:
@@ -25,13 +25,37 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
-      - name: Build the image
-        run: docker run --rm --privileged -v "$PWD:/src" archlinux:latest /src/os/build.sh
-      - name: Start it in a virtual PC and log in twice
+      # The other parts come from their own pull requests until those are merged.
+      - name: Get the parts that are not in this checkout
+        run: |
+          get() {
+            [ -d "$1" ] && return
+            git fetch --depth 1 origin "$2"
+            mkdir -p "parts/$1"
+            git archive FETCH_HEAD | tar -x -C "parts/$1"
+            echo "$1 from $2 $(git rev-parse --short FETCH_HEAD)"
+          }
+          get client claude/project-thread-rb5mm0
+          get host claude/project-thread-e5kg6d
+      - name: Build the image, and a host to test it with
+        run: |
+          client=/src; [ -d parts/client ] && client=/src/parts/client
+          host=.; [ -d parts/host ] && host=parts/host
+          docker run --rm --privileged -v "$PWD:/src" -e CLIENT_SOURCE=$client \
+            archlinux:latest /src/os/build.sh &
+          image=$!
+          export CARGO_TARGET_DIR=$PWD/target
+          cargo build --locked --bin vrcu-host --manifest-path $host/host/Cargo.toml
+          cargo build --locked --manifest-path $host/server/Cargo.toml
+          wait $image
+      - name: Start it in a virtual PC and connect to the host
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-system-gui ovmf
-          sudo /usr/bin/python3 os/tests/vm.py os/out/*.iso os/out/pictures
+          sudo /usr/bin/python3 os/tests/vm.py os/out/*.iso os/out/pictures --host target/debug
+      - name: TEMP pictures in log
+        if: always()
+        run: for f in os/out/pictures/*.png; do echo "PIC $f"; base64 -w0 "$f"; echo; done
       - uses: actions/upload-artifact@v5
         if: always()
         with:
