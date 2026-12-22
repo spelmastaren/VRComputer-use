@@ -1,0 +1,4 @@
+#!/bin/bash -l
+# Login shell of the user "vr": there is no command line, only the kiosk.
+export XDG_CURRENT_DESKTOP=sway LANG=C.UTF-8
+exec sway >"$XDG_RUNTIME_DIR/sway.log" 2>&1

@@ -1,0 +1,14 @@
+[Unit]
+Description=Make the disks and firmware settings of this computer read-only
+DefaultDependencies=no
+Wants=systemd-udev-settle.service
+After=systemd-udev-settle.service
+Before=sysinit.target getty@tty1.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/vrcu-helper protect
+
+[Install]
+WantedBy=sysinit.target

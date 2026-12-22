@@ -1,0 +1,7 @@
+#!/bin/sh
+# Keep the startup screens running.
+systemctl --user import-environment WAYLAND_DISPLAY SWAYSOCK XDG_CURRENT_DESKTOP
+while true; do
+    vrcu-start
+    sleep 1
+done

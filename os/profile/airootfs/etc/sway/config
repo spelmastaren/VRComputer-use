@@ -1,0 +1,16 @@
+# Kiosk: the startup screens, then the client. No window manager shortcuts,
+# so every key reaches the client.
+default_border none
+default_floating_border none
+focus_follows_mouse no
+xwayland disable
+
+output * bg #0e1116 solid_color
+input type:keyboard xkb_layout se
+input type:pointer accel_profile flat
+input type:touchpad tap enabled
+
+# Way out if the client hangs.
+bindsym --inhibited Ctrl+Alt+Shift+q exec pkill -x vrcu-client
+
+exec vrcu-session

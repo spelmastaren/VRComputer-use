@@ -1,0 +1,330 @@
+#!/usr/bin/python3 -I
+"""The few things the startup screens need root for.
+
+Called through sudo by the user "vr". Secrets arrive on stdin. Prints one JSON
+object; on failure it is {"error": text} and the exit code is 1.
+
+Storage: login data, wifi passwords and the client's keys live on one LUKS partition named
+vrcu-data, on the USB stick the system was started from. No other disk is ever
+written to: `protect` makes them read-only when the system starts.
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import uuid
+from pathlib import Path
+
+LABEL = "vrcu-data"
+MAPPED = Path("/dev/mapper") / LABEL
+DATA = Path("/var/lib/vrcu/data")
+TEMPORARY_MARK = Path("/run/vrcu-temporary")
+CONNECTIONS = Path("/etc/NetworkManager/system-connections")
+MINIMUM_BYTES = 256 * 1024 * 1024
+MAXIMUM_SIZE = "4GiB"
+VR_UID = 1000
+EFI_SETTINGS = Path("/sys/firmware/efi/efivars")
+
+
+class Failure(Exception):
+    pass
+
+
+def run(*args, stdin=None, check=True, timeout=100):
+    done = subprocess.run(args, input=stdin, capture_output=True, text=True, timeout=timeout)
+    if check and done.returncode != 0:
+        print(f"{args[0]}: {done.stderr.strip()}", file=sys.stderr)
+        raise Failure(f"{args[0]} misslyckades: {done.stderr.strip()[-200:]}")
+    return done
+
+
+# Finding the USB stick
+
+
+def iso_uuid(cmdline):
+    match = re.search(r"(?:^|\s)archisosearchuuid=(\S+)", cmdline)
+    return match.group(1) if match else None
+
+
+def find_boot_disk(devices, wanted_uuid):
+    """The one writable disk that carries the running image, or None.
+
+    devices is the flat list from `lsblk --json --list`. If two sticks hold the
+    same image it is impossible to know which one was started, so neither is used.
+    """
+    if not wanted_uuid:
+        return None
+    by_name = {d["name"]: d for d in devices}
+    disks = set()
+    for device in devices:
+        if (device.get("uuid") or "").upper() != wanted_uuid.upper():
+            continue
+        disks.add(device["name"] if device["type"] == "disk" else device.get("pkname"))
+    disks = {by_name[n]["name"] for n in disks if n in by_name}
+    if len(disks) != 1:
+        return None
+    disk = by_name[disks.pop()]
+    if disk["type"] != "disk" or disk.get("ro"):
+        return None
+    return disk
+
+
+def list_devices():
+    out = run("lsblk", "--json", "--list", "--bytes", "--output",
+              "NAME,PATH,PKNAME,TYPE,UUID,PARTLABEL,RO,SIZE").stdout
+    return json.loads(out)["blockdevices"]
+
+
+def boot_disk_and_partition():
+    devices = list_devices()
+    disk = find_boot_disk(devices, iso_uuid(Path("/proc/cmdline").read_text()))
+    if disk is None:
+        return None, None
+    for device in devices:
+        if device.get("pkname") == disk["name"] and device.get("partlabel") == LABEL:
+            return disk, device
+    return disk, None
+
+
+# Leaving the computer as it was
+
+
+def disks_to_protect(devices, wanted_uuid):
+    """Every disk and partition that is not on the USB stick.
+
+    Without a stick to point at, that is all of them.
+    """
+    stick = find_boot_disk(devices, wanted_uuid)
+    names = {d["name"] for d in devices if d["type"] == "disk" and d is not stick}
+    names -= {name for name in names if name.startswith(("zram", "ram", "loop"))}
+    return [d["path"] for d in devices if d["name"] in names or d.get("pkname") in names]
+
+
+def protect():
+    """Refuse writes to the internal disks and to the firmware's settings."""
+    devices = list_devices()
+    failed = []
+    for path in disks_to_protect(devices, iso_uuid(Path("/proc/cmdline").read_text())):
+        if run("blockdev", "--setro", path, check=False).returncode != 0:
+            failed.append(path)
+    if os.path.ismount(EFI_SETTINGS):
+        run("mount", "-o", "remount,ro", str(EFI_SETTINGS))
+    if failed:
+        raise Failure("Kunde inte skrivskydda " + ", ".join(failed))
+    return {}
+
+
+# Storage
+
+
+def free_bytes(disk_size, table):
+    """Space after the last partition, from `sfdisk --json`.
+
+    `sfdisk --list-free` can't be used: on a newly written stick the partition
+    table still says that the disk ends where the image ends.
+    """
+    table = table["partitiontable"]
+    ends = [p["start"] + p["size"] for p in table.get("partitions", [])]
+    # 2 MiB for alignment and the backup table.
+    return disk_size - max(ends, default=0) * table["sectorsize"] - 2 * 1024**2
+
+
+def free_bytes_on(disk):
+    done = run("sfdisk", "--json", disk["path"], check=False)
+    return free_bytes(int(disk["size"]), json.loads(done.stdout)) if done.returncode == 0 else 0
+
+
+def status():
+    if os.path.ismount(DATA) or TEMPORARY_MARK.exists():
+        return {"state": "unlocked"}
+    disk, partition = boot_disk_and_partition()
+    if disk is None:
+        return {"state": "unsupported"}
+    if partition is None:
+        return {"state": "none" if free_bytes_on(disk) >= MINIMUM_BYTES
+                else "unsupported"}
+    # An interrupted first start leaves a partition without a LUKS header.
+    is_luks = run("cryptsetup", "isLuks", partition["path"], check=False).returncode == 0
+    return {"state": "locked" if is_luks else "none"}
+
+
+def add_partition(disk):
+    # The image's own partitions are untouched; sfdisk only appends one and
+    # moves the backup table to the real end of the stick.
+    line = f'size=+, type=L, name="{LABEL}"\n'
+    if free_bytes_on(disk) > 4 * 1024**3 + 64 * 1024**2:
+        line = f'size={MAXIMUM_SIZE}, type=L, name="{LABEL}"\n'
+    run("sfdisk", "--append", "--no-reread", "--no-tell-kernel", "--wipe", "never",
+        "--wipe-partitions", "never", disk["path"], stdin=line)
+    run("partx", "--update", disk["path"], check=False)
+    run("udevadm", "settle", "--timeout=10", check=False)
+    _, partition = boot_disk_and_partition()
+    if partition is None:
+        raise Failure("Lagringen skapades men syns inte än. Starta om och försök igen.")
+    return partition
+
+
+def format_and_open(partition, password):
+    if len(password) < 8:
+        raise Failure("Lösenordet måste ha minst 8 tecken.")
+    run("cryptsetup", "luksFormat", "--batch-mode", "--type", "luks2", "--key-file", "-",
+        partition["path"], stdin=password)
+    unlock_partition(partition, password)
+    run("mkfs.ext4", "-q", "-F", "-L", LABEL, str(MAPPED))
+    mount_data()
+
+
+def unlock_partition(partition, password):
+    done = run("cryptsetup", "open", "--type", "luks2", "--key-file", "-",
+               partition["path"], LABEL, stdin=password, check=False)
+    if done.returncode == 2:
+        raise Failure("Fel lösenord.")
+    if done.returncode != 0:
+        raise Failure("Lagringen kunde inte öppnas: " + done.stderr.strip()[-200:])
+
+
+def mount_data():
+    DATA.mkdir(parents=True, exist_ok=True)
+    run("mount", "-o", "nosuid,nodev,noatime", str(MAPPED), str(DATA))
+    prepare_data()
+
+
+def prepare_data():
+    # The umask is strict, but the user must be able to pass through these.
+    for folder in (DATA.parent, DATA):
+        folder.chmod(0o755)
+    user = DATA / "user"
+    user.mkdir(mode=0o700, exist_ok=True)
+    os.chown(user, VR_UID, VR_UID)
+    networks = DATA / "networks"
+    networks.mkdir(mode=0o700, exist_ok=True)
+    CONNECTIONS.mkdir(mode=0o700, parents=True, exist_ok=True)
+    run("mount", "--bind", str(networks), str(CONNECTIONS))
+    run("nmcli", "connection", "reload", check=False)
+
+
+def create(password):
+    disk, partition = boot_disk_and_partition()
+    if disk is None:
+        raise Failure("USB-minnet hittades inte.")
+    if partition is not None and status()["state"] != "none":
+        raise Failure("Det finns redan en inloggning på USB-minnet.")
+    if len(password) < 8:
+        raise Failure("Lösenordet måste ha minst 8 tecken.")
+    format_and_open(partition or add_partition(disk), password)
+    return {}
+
+
+def replace(password):
+    """Forgotten password: throw away the old login data and start over."""
+    _, partition = boot_disk_and_partition()
+    if partition is None or MAPPED.exists():
+        raise Failure("Det finns ingen låst inloggning att ersätta.")
+    format_and_open(partition, password)
+    return {}
+
+
+def unlock(password):
+    if status()["state"] == "unlocked":
+        return {}
+    _, partition = boot_disk_and_partition()
+    if partition is None:
+        raise Failure("USB-minnet hittades inte.")
+    if not MAPPED.exists():
+        unlock_partition(partition, password)
+    mount_data()
+    return {}
+
+
+def temporary():
+    """Nothing could be saved, so keep everything in memory until shutdown."""
+    if status()["state"] != "unlocked":
+        DATA.mkdir(parents=True, exist_ok=True)
+        TEMPORARY_MARK.touch()
+        prepare_data()
+    return {}
+
+
+# Wifi
+
+
+def keyfile_value(text):
+    """Escape a string for a NetworkManager keyfile."""
+    text = text.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+    return re.sub(r"^ +| +$", lambda m: "\\s" * len(m.group()), text)
+
+
+def keyfile(ssid, password, security, identifier):
+    # The name is written as bytes, so any network name works.
+    ssid_bytes = "".join(f"{byte};" for byte in ssid.encode())
+    lines = ["[connection]", f"id=wifi-{identifier}", f"uuid={identifier}", "type=wifi", "",
+             "[wifi]", "mode=infrastructure", f"ssid={ssid_bytes}", ""]
+    if security:
+        # Only pure WPA3 networks need sae; mixed WPA2/WPA3 accept wpa-psk.
+        wpa3_only = "WPA3" in security and "WPA2" not in security
+        lines += ["[wifi-security]", f"key-mgmt={'sae' if wpa3_only else 'wpa-psk'}",
+                  f"psk={keyfile_value(password)}", ""]
+    lines += ["[ipv4]", "method=auto", "", "[ipv6]", "method=auto", ""]
+    return "\n".join(lines)
+
+
+def forget_same_ssid(ssid_line, keep):
+    for path in CONNECTIONS.glob("*.nmconnection"):
+        if path != keep and ssid_line in path.read_text().splitlines():
+            path.unlink()
+
+
+def wifi(request):
+    ssid, password = request["ssid"], request["password"]
+    security = request["security"]
+    if "802.1X" in security:
+        raise Failure("Nätverk med användarnamn (802.1X) stöds inte än.")
+    if security and "WPA" not in security:
+        raise Failure("Nätverket använder WEP eller en okänd kryptering som inte stöds.")
+    identifier = str(uuid.uuid4())
+    text = keyfile(ssid, password, security, identifier)
+    path = CONNECTIONS / f"{identifier}.nmconnection"
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "w") as file:
+        file.write(text)
+    run("nmcli", "connection", "load", str(path), check=False)
+    done = run("nmcli", "--wait", "40", "connection", "up", "uuid", identifier, check=False)
+    if done.returncode != 0:
+        path.unlink()
+        run("nmcli", "connection", "reload", check=False)
+        raise Failure("Kunde inte ansluta. Kontrollera lösenordet och försök igen.")
+    ssid_line = next(line for line in text.splitlines() if line.startswith("ssid="))
+    forget_same_ssid(ssid_line, path)
+    run("nmcli", "connection", "reload", check=False)
+    return {}
+
+
+def main(argv):
+    without_input = {"status": status, "temporary": temporary, "protect": protect}
+    with_password = {"create": create, "replace": replace, "unlock": unlock}
+    os.umask(0o077)
+    try:
+        if len(argv) != 2:
+            raise Failure("Okänt kommando.")
+        name = argv[1]
+        if name in without_input:
+            answer = without_input[name]()
+        elif name in with_password:
+            answer = with_password[name](sys.stdin.read())
+        elif name == "wifi":
+            answer = wifi(json.load(sys.stdin))
+        else:
+            raise Failure("Okänt kommando.")
+    except Failure as failure:
+        print(json.dumps({"error": str(failure)}))
+        return 1
+    print(json.dumps(answer))
+    return 0
+
+
+if __name__ == "__main__":
+    os.environ["PATH"] = "/usr/bin:/usr/sbin"
+    os.environ["LC_ALL"] = "C.UTF-8"
+    sys.exit(main(sys.argv))

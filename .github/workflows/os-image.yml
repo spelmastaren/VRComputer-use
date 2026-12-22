@@ -1,0 +1,51 @@
+name: Arch-systemet
+on:
+  pull_request:
+    paths: ["os/**", "client/**", "host/**", "shared/**", "server/**", ".github/workflows/os-image.yml"]
+  push:
+    branches: [main]
+    paths: ["os/**", "client/**", "host/**", "shared/**", "server/**", ".github/workflows/os-image.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends
+          python3-pytest shellcheck
+      - run: shellcheck os/build.sh os/tests/screens.sh os/profile/airootfs/usr/local/bin/*
+      - run: /usr/bin/python3 -m pytest -q os/tests
+
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build the image, and a host to test it with
+        run: |
+          docker run --rm --privileged -v "$PWD:/src" archlinux:latest /src/os/build.sh &
+          image=$!
+          export CARGO_TARGET_DIR=$PWD/target
+          cargo build --locked --bin vrcu-host --manifest-path host/Cargo.toml
+          cargo build --locked --manifest-path server/Cargo.toml
+          wait $image
+      - name: Start it in a virtual PC and connect to the host
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-system-gui ovmf
+          sudo /usr/bin/python3 os/tests/vm.py os/out/*.iso os/out/pictures --host target/debug
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: pictures
+          path: os/out/pictures
+      - uses: actions/upload-artifact@v5
+        with:
+          name: vrcu-os
+          path: os/out/*.iso
+          compression-level: 0
+          retention-days: 14
