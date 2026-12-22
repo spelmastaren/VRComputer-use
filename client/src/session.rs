@@ -101,6 +101,7 @@ pub async fn run(
 impl Session<'_> {
     async fn stay_connected(&mut self, out_rx: &mut UnboundedReceiver<ToHost>) -> Result<Exit> {
         let mut lost = Instant::now();
+        let mut said = String::new();
         loop {
             let (host, route) = (self.host.clone(), self.route.clone());
             let connected = tokio::select! {
@@ -109,6 +110,7 @@ impl Session<'_> {
             };
             let error = match connected {
                 Ok(control) => {
+                    said.clear();
                     let end = self.connected(control, out_rx).await;
                     self.ungrab();
                     lost = Instant::now();
@@ -124,12 +126,19 @@ impl Session<'_> {
                 }
                 Err(e) => e,
             };
+            if self.route.not_paired() {
+                self.observer.say(&format!("Fel: {error:#}."));
+                return Ok(Exit::NotPaired);
+            }
             if lost.elapsed() > GIVE_UP {
                 self.observer.say(&format!("Ger upp: {error:#}."));
                 return Ok(Exit::Unreachable);
             }
-            self.observer
-                .say(&format!("Ingen kontakt ({error:#}). Försöker igen."));
+            let text = format!("Ingen kontakt: {error:#}. Försöker igen.");
+            if text != said {
+                self.observer.say(&text);
+                said = text;
+            }
             tokio::select! {
                 () = sleep(Duration::from_secs(1)) => {}
                 () = self.wait_for_quit() => return Ok(Exit::Quit),

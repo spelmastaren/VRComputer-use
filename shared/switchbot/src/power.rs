@@ -60,6 +60,9 @@ impl fmt::Display for PressError {
             PressError::NotOff(HostState::Unknown(why)) => {
                 write!(f, "kan inte avgöra om datorn är av, trycker inte: {why}")
             }
+            PressError::NotOff(HostState::NotPaired) => {
+                f.write_str("datorn känner inte igen den här enheten, parkoppla igen")
+            }
             PressError::NotOff(_) => f.write_str("datorn är redan på, ett tryck kan stänga av den"),
             PressError::JustPressed { wait } => write!(
                 f,

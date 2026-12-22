@@ -17,7 +17,7 @@ use vrcu_client::session::{self, Exit, Observer, Settings};
 use vrcu_client::video::{Choice, Options};
 use vrcu_switchbot::host::{split_host, HostState, Link, PairedHost};
 use vrcu_switchbot::power::{self, Config, PressLog};
-use vrcu_switchbot::route::{link_dir, Route};
+use vrcu_switchbot::route::{explain_pairing, link_dir, Route};
 use vrcu_switchbot::secrets::Secrets;
 use vrcu_switchbot::switchbot::Client;
 
@@ -134,8 +134,8 @@ fn run(secrets: Secrets, options: Run) -> Result<u8> {
         &computer_name(),
         runtime.handle(),
     )?);
-    if !make_ready(&secrets, &route)? {
-        return Ok(UNREACHABLE);
+    if let Some(code) = make_ready(&secrets, &route)? {
+        return Ok(code);
     }
     let video = (mode == Mode::Direct).then(|| Options {
         moonlight: options.moonlight,
@@ -176,20 +176,29 @@ fn run(secrets: Secrets, options: Run) -> Result<u8> {
     })
 }
 
-/// Makes sure that the host is on. Starts it only if the user says so.
-fn make_ready(secrets: &Secrets, route: &Route) -> Result<bool> {
+/// Makes sure that the host is on. Starts it only if the user says so. Returns the exit code if
+/// there is no way forward.
+fn make_ready(secrets: &Secrets, route: &Route) -> Result<Option<u8>> {
     let state = route.check();
     match &state {
-        HostState::Ready => return Ok(true),
+        HostState::Ready => return Ok(None),
         HostState::OnWithoutApp => {
             println!("Datorn är på, men värdappen svarar inte. Väntar på den.");
             return Ok(wait(route));
+        }
+        HostState::OnButUnreachable(why) => {
+            println!("Kan inte ansluta: {why}.");
+            return Ok(wait(route));
+        }
+        HostState::NotPaired => {
+            println!("Datorn känner inte igen den här klienten. Kör: vrcu-client pair");
+            return Ok(Some(NOT_PAIRED));
         }
         HostState::Off => println!("Datorn svarar inte och ser ut att vara av."),
         HostState::Unknown(why) => println!("Får ingen kontakt: {why}."),
     }
     if !interactive() {
-        return Ok(false);
+        return Ok(Some(UNREACHABLE));
     }
     let Some(config) = Config::load(secrets)? else {
         println!("Starta datorn själv, eller ställ in SwitchBot med: vrcu-power configure");
@@ -202,11 +211,11 @@ fn make_ready(secrets: &Secrets, route: &Route) -> Result<bool> {
         "Har du sett att den är av, och ska SwitchBot starta den? [j/n] "
     })?;
     if !agreed {
-        return Ok(false);
+        return Ok(Some(UNREACHABLE));
     }
     // Some time may have passed since the question, so look again.
     let state = match route.check() {
-        HostState::Ready => return Ok(true),
+        HostState::Ready => return Ok(None),
         HostState::Unknown(_) => HostState::Off,
         state => state,
     };
@@ -218,7 +227,7 @@ fn make_ready(secrets: &Secrets, route: &Route) -> Result<bool> {
     Ok(wait(route))
 }
 
-fn wait(route: &Route) -> bool {
+fn wait(route: &Route) -> Option<u8> {
     let live = io::stdout().is_terminal();
     let ready = route.wait_until_ready(power::BOOT_TIME, |passed| {
         if live {
@@ -234,7 +243,7 @@ fn wait(route: &Route) -> bool {
             "\nDatorn svarade inte."
         }
     );
-    ready
+    (!ready).then_some(UNREACHABLE)
 }
 
 fn pair_with(secrets: &Secrets, runtime: &Runtime, pair: Pair) -> Result<PairedHost> {
@@ -292,7 +301,7 @@ async fn pair_by_code(place: &str, code: &str) -> Result<PairedHost> {
     }
     let paired = vrcu_link::pair(&link_dir()?, &computer_name(), place, code)
         .await
-        .context("kunde inte parkoppla")?;
+        .map_err(|e| anyhow::anyhow!("kunde inte parkoppla: {}", explain_pairing(&e)))?;
     let extra: Extra = serde_json::from_value(paired.extra)
         .map_err(|_| anyhow::anyhow!("datorns app är för gammal, uppdatera den"))?;
     Ok(PairedHost {

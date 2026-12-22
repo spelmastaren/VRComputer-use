@@ -12,11 +12,15 @@ use tokio::net::TcpStream;
 use tokio::runtime::Handle;
 use tokio::time::timeout;
 use vrcu_link::iroh::EndpointId;
-use vrcu_link::{sunshine_ports, Forward, Presence, Proto};
+use vrcu_link::{sunshine_ports, Forward, Presence, Proto, Status};
 
-/// A host that is off is known as such after about 15 s, since silence must be told from delay.
+/// A PC that lost power counts as on for about 20 s, so wait a little longer for an answer.
 const PRESENCE_TIMEOUT: Duration = Duration::from_secs(25);
+/// A network that has just come up may fail once, so do not trust the first failure.
+const SETTLE: Duration = Duration::from_secs(5);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+const NOT_PAIRED: &str = "not_paired";
 
 /// Where this device keeps its permanent key and the hosts it is paired with.
 pub fn link_dir() -> Result<PathBuf> {
@@ -90,16 +94,10 @@ impl Route {
             Way::Peer { .. } => {
                 let start = Instant::now();
                 loop {
-                    match self.presence() {
-                        Presence::Online => return HostState::Ready,
-                        Presence::Offline => return HostState::Off,
-                        Presence::Unknown if start.elapsed() > PRESENCE_TIMEOUT => {
-                            return HostState::Unknown(
-                                "varken datorn eller anslutningsservern svarar, kontrollera nätverket"
-                                    .into(),
-                            )
-                        }
-                        Presence::Unknown => thread::sleep(Duration::from_millis(100)),
+                    let state = self.status().and_then(|s| judge(&s, start.elapsed()));
+                    match state {
+                        Some(state) => return state,
+                        None => thread::sleep(Duration::from_millis(100)),
                     }
                 }
             }
@@ -113,7 +111,7 @@ impl Route {
             tick(start.elapsed());
             let ready = match &self.way {
                 Way::Address { .. } => self.check() == HostState::Ready,
-                Way::Peer { .. } => self.presence() == Presence::Online,
+                Way::Peer { .. } => self.status().is_some_and(|s| s.connected),
             };
             if ready {
                 return true;
@@ -125,12 +123,27 @@ impl Route {
         }
     }
 
-    fn presence(&self) -> Presence {
+    fn status(&self) -> Option<Status> {
         let Way::Peer { service, id, .. } = &self.way else {
-            return Presence::Unknown;
+            return None;
         };
+        // A host that is missing from the list has been forgotten on this side.
         let status = service.status().into_iter().find(|s| s.id == *id);
-        status.map_or(Presence::Unknown, |s| s.presence)
+        Some(status.unwrap_or(Status {
+            id: *id,
+            name: String::new(),
+            presence: Presence::Unknown,
+            connected: false,
+            problem: Some(NOT_PAIRED),
+            address: None,
+            rtt_ms: None,
+        }))
+    }
+
+    /// The host has removed this device, so trying again is no use.
+    pub fn not_paired(&self) -> bool {
+        self.status()
+            .is_some_and(|s| !s.connected && s.problem == Some(NOT_PAIRED))
     }
 
     /// Opens a stream to the control channel.
@@ -144,7 +157,12 @@ impl Route {
         if let Way::Peer { service, id, .. } = &self.way {
             // The local port always accepts, so wait for the host itself.
             let connected = service.wait_connected(*id, CONNECT_TIMEOUT).await;
-            anyhow::ensure!(connected, "datorn svarar inte");
+            let problem = || {
+                self.status()
+                    .and_then(|s| s.problem)
+                    .map_or("datorn svarar inte", explain)
+            };
+            anyhow::ensure!(connected, "{}", problem());
         }
         timeout(CONNECT_TIMEOUT, connect)
             .await
@@ -177,5 +195,134 @@ impl Route {
         if let Way::Peer { service, .. } = self.way {
             self.runtime.block_on(service.stop());
         }
+    }
+}
+
+/// What the connection says about the host. None means: ask again.
+fn judge(status: &Status, waited: Duration) -> Option<HostState> {
+    if status.connected {
+        return Some(HostState::Ready);
+    }
+    if status.problem == Some(NOT_PAIRED) {
+        return Some(HostState::NotPaired);
+    }
+    let why = status.problem.map(|p| explain(p).to_string());
+    match status.presence {
+        Presence::Offline => Some(HostState::Off),
+        Presence::Online if why.is_some() || waited > PRESENCE_TIMEOUT => {
+            Some(HostState::OnButUnreachable(
+                why.unwrap_or_else(|| "datorn är på men svarar inte".into()),
+            ))
+        }
+        Presence::Unknown if why.is_some() && waited > SETTLE || waited > PRESENCE_TIMEOUT => Some(
+            HostState::Unknown(why.unwrap_or_else(|| explain("no_server").into())),
+        ),
+        _ => None,
+    }
+}
+
+/// The library's reasons, as text for the user.
+fn explain(problem: &str) -> &str {
+    match problem {
+        "no_direct_path" => {
+            "datorn är på, men nätverken släpper inte fram en direkt anslutning. \
+             Slå på UPnP i routern hemma, eller öppna UDP-port 47801 till datorn"
+        }
+        "udp_blocked" => {
+            "nätverket du är på blockerar den trafik som behövs, prova ett annat nätverk"
+        }
+        NOT_PAIRED => "datorn känner inte igen den här klienten, parkoppla igen",
+        "no_server" => "anslutningsservern svarar inte, kontrollera nätverket",
+        other => other,
+    }
+}
+
+/// Why pairing failed, as text for the user. The library only gives the reasons in English.
+pub fn explain_pairing(error: &anyhow::Error) -> String {
+    for cause in error.chain().map(ToString::to_string) {
+        let text = match cause.as_str() {
+            "wrong PIN" | "the pairing code is wrong or has expired" => {
+                "koden är fel eller har gått ut, ta fram en ny i datorns app"
+            }
+            "the pairing code has 10 digits" | "the pairing code has digits only" => {
+                "koden ska ha tio siffror"
+            }
+            "the host is not in pairing mode" => "ta fram en ny kod i datorns app",
+            "too many attempts, wait a minute" => "för många försök, vänta en minut",
+            "that address is not our server" | "the server address is not valid" => {
+                "det är inte adressen till anslutningsservern"
+            }
+            "the server does not answer" | "cannot reach the server" => explain("no_server"),
+            text if text.starts_with("this network blocks") => explain("udp_blocked"),
+            text if text.starts_with("the host is on, but") => explain("no_direct_path"),
+            _ => continue,
+        };
+        return text.into();
+    }
+    format!("{error:#}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status(presence: Presence, problem: Option<&'static str>) -> Status {
+        let id = vrcu_link::iroh::SecretKey::from_bytes(&[1; 32]).public();
+        let name = String::new();
+        Status {
+            id,
+            name,
+            presence,
+            connected: false,
+            problem,
+            address: None,
+            rtt_ms: None,
+        }
+    }
+
+    #[test]
+    fn only_silence_that_the_server_confirms_counts_as_off() {
+        let late = PRESENCE_TIMEOUT * 2;
+        for waited in [Duration::ZERO, late] {
+            for presence in [Presence::Online, Presence::Unknown] {
+                for problem in [
+                    None,
+                    Some("no_direct_path"),
+                    Some("udp_blocked"),
+                    Some("no_server"),
+                    Some(NOT_PAIRED),
+                ] {
+                    assert_ne!(
+                        judge(&status(presence, problem), waited),
+                        Some(HostState::Off)
+                    );
+                }
+            }
+            assert_eq!(
+                judge(&status(Presence::Offline, None), waited),
+                Some(HostState::Off)
+            );
+        }
+    }
+
+    #[test]
+    fn a_host_that_is_on_but_unreachable_is_not_ready() {
+        let blocked = judge(
+            &status(Presence::Online, Some("no_direct_path")),
+            Duration::ZERO,
+        );
+        assert!(matches!(blocked, Some(HostState::OnButUnreachable(why)) if why.contains("47801")));
+        assert_eq!(judge(&status(Presence::Online, None), Duration::ZERO), None);
+        assert_eq!(
+            judge(
+                &status(Presence::Unknown, Some("no_server")),
+                Duration::ZERO
+            ),
+            None
+        );
+        assert_eq!(
+            judge(&status(Presence::Online, Some(NOT_PAIRED)), Duration::ZERO),
+            Some(HostState::NotPaired)
+        );
     }
 }

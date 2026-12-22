@@ -31,7 +31,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Kolla om datorn är på. 0 = redo, 1 = av, 3 = på utan värdapp, 4 = går inte att avgöra, 10 = inte parkopplad
+    /// Kolla om datorn är på. 0 = redo, 1 = av, 3 = på men går inte att ansluta till, 4 = går inte att avgöra, 10 = inte parkopplad
     Check {
         /// Adress att använda i stället för den parkopplade datorn
         #[arg(long)]
@@ -122,6 +122,14 @@ fn report(state: HostState) -> u8 {
             println!("Datorn är på, men värdappen svarar inte.");
             ON_WITHOUT_APP
         }
+        HostState::OnButUnreachable(why) => {
+            eprintln!("Kan inte ansluta: {why}");
+            ON_WITHOUT_APP
+        }
+        HostState::NotPaired => {
+            eprintln!("Datorn känner inte igen den här enheten. Kör: vrcu-client pair");
+            NOT_PAIRED
+        }
         HostState::Unknown(why) => {
             eprintln!("Kan inte avgöra om datorn är på: {why}");
             CANNOT_TELL
@@ -143,6 +151,10 @@ fn press(secrets: &Secrets, route: &Route, assume_off: bool) -> Result<u8> {
         Ok(()) => {
             println!("Boten tryckte på startknappen.");
             Ok(0)
+        }
+        Err(e @ PressError::NotOff(HostState::NotPaired)) => {
+            eprintln!("{e}");
+            Ok(NOT_PAIRED)
         }
         Err(e @ (PressError::NotOff(_) | PressError::JustPressed { .. })) => {
             eprintln!("{e}");

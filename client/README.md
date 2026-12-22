@@ -19,7 +19,7 @@ Klienten fungerar på Linux. Windows stöds inte än.
 
 Vill du kunna starta datorn med SwitchBot, kör `vrcu-power configure` (finns i `shared/switchbot`).
 
-Efter parkopplingen fungerar allt från vilket nätverk som helst, och datorns eller klientens IP-adress får ändras. Bakom det ligger biblioteket i `shared/link` och vår egen server i `server`.
+Efter parkopplingen fungerar allt även från andra nätverk, och datorns eller klientens IP-adress får ändras. Vår egen server i `server` hjälper bara enheterna att hitta varandra. Trafiken går direkt mellan dem, så några nätverk släpper inte fram den. Klienten säger då vad du kan göra.
 
 ## Kortkommandon
 

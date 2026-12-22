@@ -22,6 +22,10 @@ pub enum HostState {
     Ready,
     /// The PC is on, but the host app does not answer. Pressing could shut the PC down.
     OnWithoutApp,
+    /// The PC is on, but this device cannot connect to it, for this reason.
+    OnButUnreachable(String),
+    /// The host has removed this device, so it cannot say whether the PC is on.
+    NotPaired,
     /// The PC is off, as far as can be told from here. It can still be on with its internet down
     /// or without the host app, so a person must agree before a press.
     Off,

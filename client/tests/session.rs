@@ -20,7 +20,7 @@ use vrcu_client::protocol::{Button, ToHost};
 use vrcu_client::session::{self, Exit, Observer, Settings};
 use vrcu_client::video::{Choice, Options};
 use vrcu_switchbot::host::{HostState, Link, PairedHost};
-use vrcu_switchbot::route::Route;
+use vrcu_switchbot::route::{explain_pairing, Route};
 
 const LAYOUT: &str = r#"{"type":"layout","monitors":[
     {"id":"left","name":"L","x":-1920,"y":0,"width":1920,"height":1080,"refresh_hz":60.0,"scale":1.0,"primary":false,"sunshine_port":48989},
@@ -479,9 +479,7 @@ fn works_through_the_peer_to_peer_connection() {
         let config = vrcu_server::Config {
             address: "127.0.0.1".into(),
             bind: std::net::Ipv4Addr::LOCALHOST.into(),
-            relay_port: 0,
-            discovery_port: 0,
-            control_port: 0,
+            port: 0,
         };
         let server = vrcu_server::Running::start(server_dir.path(), config)
             .await
@@ -500,6 +498,15 @@ fn works_through_the_peer_to_peer_connection() {
         let extra = serde_json::json!({ "token": "T", "cert_sha256": host.cert });
         let shown = service.open_pairing(extra).await;
         let place = shown.server.unwrap();
+        let pin = shown.code[4..].parse::<u32>().unwrap();
+        let wrong = format!("{}{:06}", &shown.code[..4], (pin + 1) % 1_000_000);
+        let error = vrcu_link::pair(client_dir.path(), "klient", &place, &wrong)
+            .await
+            .unwrap_err();
+        assert!(
+            explain_pairing(&error).starts_with("koden är fel"),
+            "{error:#}"
+        );
         let paired = vrcu_link::pair(client_dir.path(), "klient", &place, &shown.code)
             .await
             .unwrap();

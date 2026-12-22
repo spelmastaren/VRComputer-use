@@ -106,6 +106,8 @@ fn never_presses_unless_the_pc_looks_off() {
     for state in [
         HostState::Ready,
         HostState::OnWithoutApp,
+        HostState::OnButUnreachable("x".into()),
+        HostState::NotPaired,
         HostState::Unknown("x".into()),
     ] {
         assert!(matches!(

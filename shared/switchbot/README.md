@@ -20,7 +20,7 @@ Ett tryck på startknappen kan stänga av en dator som är på. Därför gäller
 
 Alla utom `configure` använder den parkopplade datorn, eller adressen i `--host`.
 
-`check` svarar direkt när datorn är på. Är den av tar det omkring 20 sekunder att vara säker.
+`check` svarar direkt när datorn är på. Annars kan det ta upp till 25 sekunder att vara säker.
 
 Kör inte `vrcu-power` samtidigt som `vrcu-client` på samma enhet. De delar nyckel och kan störa varandras anslutning.
 
@@ -31,7 +31,7 @@ Kör inte `vrcu-power` samtidigt som `vrcu-client` på samma enhet. De delar nyc
 | 0 | Klart, eller datorn är på och värdappen svarar |
 | 1 | Datorn svarar inte och ser ut att vara av |
 | 2 | SwitchBot är inte inställt |
-| 3 | Datorn är på men värdappen svarar inte (bara med `--host`) |
+| 3 | Datorn är på men går inte att ansluta till. Orsaken står på standard error |
 | 4 | Går inte att avgöra |
 | 5 | Trycket stoppades: datorn är inte säkert av, eller Boten tryckte nyss |
 | 6 | Något gick fel, beskrivet på standard error |
