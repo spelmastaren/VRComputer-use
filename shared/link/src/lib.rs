@@ -57,6 +57,10 @@ const NO_DIRECT_PATH: &str = "the host is on, but the two networks do not allow 
 const UDP_BLOCKED: &str = "this network blocks the kind of traffic (UDP) that a direct connection needs";
 const FIRST_TIMEOUT: Duration = Duration::from_secs(3);
 const SECOND_TIMEOUT: Duration = Duration::from_secs(3);
+/// Longest wait between attempts. Together with [`SECOND_TIMEOUT`] and [`SLOW_ANSWER`] it limits
+/// how long "offline" is shown after the server has stopped answering, to about 7 seconds.
+const MAX_PAUSE: Duration = Duration::from_secs(2);
+const SLOW_ANSWER: Duration = Duration::from_millis(1500);
 /// With no sign of life for this long, look for the other device again.
 const SILENT: Duration = Duration::from_millis(1000);
 /// The same, when this device has just got a new address.
@@ -205,8 +209,8 @@ async fn bind(state: &State, name: &str, host: bool) -> Result<(Endpoint, Option
 /// device that now has such an address would turn the whole attempt down, so they come second.
 async fn connect(endpoint: &Endpoint, peer: EndpointId, found: &[SocketAddr], last: &[SocketAddr], alpn: &[u8]) -> Result<Connection> {
     let to = |addrs: &mut dyn Iterator<Item = SocketAddr>| addrs.fold(EndpointAddr::new(peer), |a, ip| a.with_ip_addr(ip));
-    let first = endpoint.connect(to(&mut found.iter().copied()), alpn);
-    if !found.is_empty() || last.is_empty() {
+    if !found.is_empty() {
+        let first = endpoint.connect(to(&mut found.iter().copied()), alpn);
         match tokio::time::timeout(FIRST_TIMEOUT, first).await {
             Ok(Ok(conn)) => return Ok(conn),
             Ok(Err(e)) => debug!("first attempt: {e:#}"),
@@ -299,7 +303,12 @@ pub async fn pair(dir: &Path, name: &str, place: &str, code: &str) -> Result<Pai
                 (found.host, found.addrs)
             }
         };
-        let conn = connect(&endpoint, host, &addrs, &[], pair::ALPN).await.context(NO_DIRECT_PATH)?;
+        let mut conn = connect(&endpoint, host, &addrs, &[], pair::ALPN).await;
+        if conn.is_err() {
+            // Finding a host on the local network can take a moment.
+            conn = connect(&endpoint, host, &addrs, &[], pair::ALPN).await;
+        }
+        let conn = conn.context(NO_DIRECT_PATH)?;
         let paired = pair::join(&conn, endpoint.id(), name, pin).await?;
         // From the host itself, over a connection that the PIN has proven.
         state.server = paired.server.clone();
@@ -618,7 +627,7 @@ impl Inner {
                     }
                     None => {
                         tokio::select! {
-                            _ = tokio::time::sleep(pause) => pause = (pause * 2).min(Duration::from_secs(3)),
+                            _ = tokio::time::sleep(pause) => pause = (pause * 2).min(MAX_PAUSE),
                             _ = self.retry.notified() => pause = Duration::from_millis(250),
                         }
                     }
@@ -638,12 +647,22 @@ impl Inner {
         }
     }
 
+    /// An earlier "offline" no longer counts, because the server does not answer now. The apps
+    /// offer to press the power button on "offline", so it must not outlive its reason.
+    fn not_offline(&self, id: EndpointId) {
+        if let Some(seen) = self.seen.lock().unwrap().get_mut(&id) {
+            if seen.presence == Presence::Offline {
+                seen.presence = Presence::Unknown;
+            }
+        }
+    }
+
     /// One attempt: ask the server, then connect directly. None if the old connection came back.
     async fn dial(&self, id: EndpointId, tunnel: &Tunnel, limit: Duration) -> Option<(Option<Connection>, Seen)> {
         let server = self.state.lock().unwrap().server.clone();
         let mut tries = 0;
         let asked = loop {
-            let asked = match &server {
+            let ask = async { match &server {
                 Some(server) => async {
                     let line = server.connect(&self.endpoint).await?;
                     let found = line.call(id, &own_addresses(&self.endpoint)).await;
@@ -653,6 +672,14 @@ impl Inner {
                 .await
                 .map_err(Some),
                 None => Err(None),
+            } };
+            tokio::pin!(ask);
+            let asked = match tokio::time::timeout(SLOW_ANSWER, &mut ask).await {
+                Ok(asked) => asked,
+                Err(_) => {
+                    self.not_offline(id);
+                    ask.await
+                }
             };
             // A host that has just changed address is gone from the server for a moment.
             let offline = matches!(&asked, Err(Some(e)) if e.downcast_ref() == Some(&Refusal::Offline));
@@ -675,6 +702,9 @@ impl Inner {
         };
         if let Err(Some(e)) = &asked {
             debug!("asking the server about {}: {e:#}", id.fmt_short());
+            if e.downcast_ref::<Refusal>().is_none() {
+                self.not_offline(id);
+            }
         }
         // Without the server's help the host can still be on the same network.
         if let Some(old) = tunnel.connection() {
