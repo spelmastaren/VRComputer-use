@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Tests the connection between separate networks, on one Linux computer.
 
-    sudo python3 tests/network.py        (needs iproute2 and iptables)
+    sudo python3 tests/network.py        (needs iproute2 and iptables,
+                                          and miniupnpd-iptables to test UPnP)
 
 Builds this with network namespaces, and runs the real server and the real vrcu-link program:
 
@@ -12,13 +13,16 @@ Builds this with network namespaces, and runs the real server and the real vrcu-
 
 Build both programs with `cargo build --release` first.
 """
-import json, os, socket, statistics, struct, subprocess, sys, tempfile, threading, time
+import json, os, shutil, socket, statistics, struct, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
 LINK = HERE / "target/release/vrcu-link"
 SERVER = HERE.parent.parent / "server/target/release/vrcu-server"
-SERVER_IP = "203.0.113.10"
+# Ordinary public addresses, because routers refuse UPnP on reserved ones. Nothing leaves the namespaces.
+SERVER_IP = "5.6.7.10"
+# miniupnpd changes the legacy tables, so everything else has to use them too.
+IPT = "iptables-legacy" if shutil.which("iptables-legacy") else "iptables"
 NAMES = ["net", "srv", "home", "ra", "rb", "host", "vr"]
 
 
@@ -41,13 +45,13 @@ def cable(a, a_if, a_ip, b, b_if, b_ip=None):
 def router(name, public, lan):
     """A home router: hides its network, and lets nothing in that was not asked for."""
     ns(name, "sysctl -qw net.ipv4.ip_forward=1")
-    ns(name, "ip route add default via 203.0.113.1")
-    ns(name, f"iptables -t nat -A POSTROUTING -s {lan} -o wan -j MASQUERADE")
+    ns(name, "ip route add default via 5.6.7.1")
+    ns(name, f"{IPT} -t nat -A POSTROUTING -s {lan} -o wan -j MASQUERADE")
     # Drop, like real routers. An answer would make conntrack give the other device a new port.
-    ns(name, "iptables -A INPUT -i wan -m conntrack ! --ctstate ESTABLISHED,RELATED -j DROP")
-    ns(name, "iptables -P FORWARD DROP")
-    ns(name, f"iptables -A FORWARD -s {lan} -j ACCEPT")
-    ns(name, "iptables -A FORWARD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT")
+    ns(name, f"{IPT} -A INPUT -i wan -m conntrack ! --ctstate ESTABLISHED,RELATED -j DROP")
+    ns(name, f"{IPT} -P FORWARD DROP")
+    ns(name, f"{IPT} -A FORWARD -s {lan} -j ACCEPT")
+    ns(name, f"{IPT} -A FORWARD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT")
 
 
 def build():
@@ -56,17 +60,17 @@ def build():
         sh(f"ip netns add vt-{name}")
         ns(name, "ip link set lo up")
     ns("net", "ip link add br0 type bridge")
-    ns("net", "ip addr add 203.0.113.1/24 dev br0")
+    ns("net", "ip addr add 5.6.7.1/24 dev br0")
     ns("net", "ip link set br0 up")
-    for name, ip in (("srv", SERVER_IP), ("home", "203.0.113.20"), ("ra", "203.0.113.30"), ("rb", "203.0.113.40")):
+    for name, ip in (("srv", SERVER_IP), ("home", "5.6.7.20"), ("ra", "5.6.7.30"), ("rb", "5.6.7.40")):
         cable(name, "wan", f"{ip}/24", "net", f"p-{name}")
         ns("net", f"ip link set p-{name} master br0")
     cable("home", "lan", "192.168.1.1/24", "host", "eth0", "192.168.1.50/24")
     cable("ra", "lan", "192.168.1.1/24", "vr", "wifi", "192.168.1.77/24")
     cable("rb", "lan", "10.20.0.1/24", "vr", "wifi2")
-    router("home", "203.0.113.20", "192.168.1.0/24")
-    router("ra", "203.0.113.30", "192.168.1.0/24")
-    router("rb", "203.0.113.40", "10.20.0.0/24")
+    router("home", "5.6.7.20", "192.168.1.0/24")
+    router("ra", "5.6.7.30", "192.168.1.0/24")
+    router("rb", "5.6.7.40", "10.20.0.0/24")
     ns("host", "ip route add default via 192.168.1.1")
     ns("vr", "ip route add default via 192.168.1.1")
 
@@ -276,14 +280,31 @@ def new_host_lease():
 def difficult_routers():
     """Every connection gets a new, unpredictable public port, so the server's answer is no help."""
     for name, lan in (("home", "192.168.1.0/24"), ("ra", "192.168.1.0/24")):
-        ns(name, "iptables -t nat -F POSTROUTING")
-        ns(name, f"iptables -t nat -A POSTROUTING -s {lan} -o wan -j MASQUERADE --random-fully")
+        ns(name, f"{IPT} -t nat -F POSTROUTING")
+        ns(name, f"{IPT} -t nat -A POSTROUTING -s {lan} -o wan -j MASQUERADE --random-fully")
 
 
 def open_port_at_home():
     """What the user sets in the home router, once."""
-    ns("home", "iptables -t nat -A PREROUTING -i wan -p udp --dport 47801 -j DNAT --to 192.168.1.50:47801")
-    ns("home", "iptables -A FORWARD -i wan -p udp -d 192.168.1.50 --dport 47801 -j ACCEPT")
+    ns("home", f"{IPT} -t nat -A PREROUTING -i wan -p udp --dport 47801 -j DNAT --to 192.168.1.50:47801")
+    ns("home", f"{IPT} -A FORWARD -i wan -p udp -d 192.168.1.50 --dport 47801 -j ACCEPT")
+
+
+def upnp_at_home(folder):
+    """A home router with UPnP turned on. Needs miniupnpd."""
+    for table, parent in (("nat", "PREROUTING"), ("filter", "FORWARD")):
+        ns("home", f"{IPT} -t {table} -N MINIUPNPD")
+        ns("home", f"{IPT} -t {table} -I {parent} -i wan -j MINIUPNPD")
+    ns("home", f"{IPT} -t nat -N MINIUPNPD-POSTROUTING")
+    ns("home", f"{IPT} -t nat -I POSTROUTING -o wan -j MINIUPNPD-POSTROUTING")
+    Path(f"{folder}/upnp.conf").write_text(
+        "ext_ifname=wan\nlistening_ip=lan\nenable_natpmp=yes\nenable_upnp=yes\n"
+        "secure_mode=yes\nuuid=00000000-0000-0000-0000-000000000001\n"
+        "allow 1024-65535 192.168.1.0/24 1024-65535\ndeny 0-65535 0.0.0.0/0 0-65535\n")
+    log = open(f"{folder}/upnp.log", "w")
+    subprocess.Popen(["ip", "netns", "exec", "vt-home", "miniupnpd", "-d", "-f", f"{folder}/upnp.conf",
+                      "-P", f"{folder}/upnp.pid"], stdout=log, stderr=log)
+    time.sleep(1)
 
 
 def report(title, result):
@@ -308,7 +329,7 @@ def main():
             server, host, vr = session(folder)
             status = vr.status()
             print(f"connected to {status['address']}, {status['rtt_ms']:.2f} ms")
-            check(status["address"].startswith("203.0.113.20:"), "the headset is connected to the home router itself")
+            check(status["address"].startswith("5.6.7.20:"), "the headset is connected to the home router itself")
             before = server_bytes()
             viewer = Viewer()
             result = viewer.play(60, 6)
@@ -338,19 +359,36 @@ def main():
             folder = f"{tmp}/d"; os.mkdir(folder)
             server, host, vr = session(folder)
             vr.kill()
-            ns("ra", "iptables -I FORWARD -p udp -j DROP")
+            ns("ra", f"{IPT} -I FORWARD -p udp -j DROP")
             vr = start_viewer(folder, host)
             seconds = vr.wait(problem="udp_blocked", seconds=30)
             check(not vr.status()["connected"], f"a network without UDP: clear error after {seconds:.0f} s")
             vr.kill(); host.kill()
-            ns("ra", "iptables -D FORWARD -p udp -j DROP")
+            ns("ra", f"{IPT} -D FORWARD -p udp -j DROP")
             difficult_routers()
             host = Program("host", "host", f"{folder}/host", "Speldatorn")
             vr = start_viewer(folder, host)
             seconds = vr.wait(problem="no_direct_path", seconds=60)
             check(vr.status()["presence"] == "online", f"both routers change ports: clear error after {seconds:.0f} s")
+            if shutil.which("miniupnpd"):
+                host.kill(); vr.kill()
+                upnp_at_home(folder)
+                host = Program("host", "host", f"{folder}/host", "Speldatorn")
+                vr = start_viewer(folder, host)
+                try:
+                    check(True, f"UPnP in the home router: connected after {vr.wait(connected=True, seconds=30):.1f} s")
+                except AssertionError as e:
+                    check(False, f"UPnP in the home router: {e}")
+                host.kill(); vr.kill()
+                for pid in sh("ip netns pids vt-home").split():
+                    sh(f"kill {pid}")
+                ns("home", f"{IPT} -t nat -F MINIUPNPD")
+                ns("home", f"{IPT} -t nat -F MINIUPNPD-POSTROUTING")
+                ns("home", f"{IPT} -F MINIUPNPD")
+                host = Program("host", "host", f"{folder}/host", "Speldatorn")
+                vr = start_viewer(folder, host)
             open_port_at_home()
-            print(f"  one open port in the home router: connected after {vr.wait(connected=True, seconds=30):.1f} s")
+            check(True, f"one open port in the home router: connected after {vr.wait(connected=True, seconds=30):.1f} s")
             clean()
         if not only or "power" in only:
             folder = f"{tmp}/p"; os.mkdir(folder)
