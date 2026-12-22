@@ -21,7 +21,7 @@ use anyhow::{bail, ensure, Context, Result};
 use futures_lite::StreamExt;
 use iroh::{
     address_lookup::UserData,
-    endpoint::{presets, Connection, QuicTransportConfig},
+    endpoint::{presets, Connection, ConnectionError, QuicTransportConfig},
     Endpoint, EndpointAddr, EndpointId, RelayMode, TransportAddr, Watcher,
 };
 use iroh_mdns_address_lookup::{DiscoveryEvent, MdnsAddressLookup};
@@ -47,6 +47,8 @@ use tunnel::{Exposed, Tunnel};
 const ALPN: &[u8] = b"vrcu-link/1";
 /// The host's half of opening the routers. The connection itself is not used.
 const KNOCK: &[u8] = b"vrcu-knock/1";
+/// Closes a connection from a device that is not paired.
+const NOT_PAIRED: u32 = 3;
 const SERVICE: &str = "vrcu";
 /// UDP. A fixed port on the host makes it possible to open it in a difficult router by hand.
 pub const HOST_PORT: u16 = 47801;
@@ -595,6 +597,7 @@ impl Inner {
                         // Replaces the old connection first, so ending its task loses nothing.
                         let mut watch = tunnel.watch();
                         let new = conn.stable_id();
+                        let refused = conn.clone();
                         let task = tokio::spawn(async move {
                             tokio::select! {
                                 _ = tunnel.run(conn.clone()) => {}
@@ -603,6 +606,15 @@ impl Inner {
                         });
                         let _ = watch.wait_for(|c| c.as_ref().is_some_and(|c| c.stable_id() == new)).await;
                         _running = Some(AbortOnDrop(task));
+                        // A host that has removed this device answers, and hangs up at once.
+                        let closed = tokio::time::timeout(Duration::from_millis(300), refused.closed()).await;
+                        if let Ok(ConnectionError::ApplicationClosed(reason)) = closed {
+                            if reason.error_code == NOT_PAIRED.into() {
+                                let seen = Seen { presence: Presence::Online, problem: Some("not_paired") };
+                                self.seen.lock().unwrap().insert(id, seen);
+                                tokio::time::sleep(Duration::from_secs(3)).await;
+                            }
+                        }
                     }
                     None => {
                         tokio::select! {
@@ -790,7 +802,7 @@ impl Inner {
                         ALPN => {
                             // Only devices that were paired here have a tunnel.
                             let Some(tunnel) = this.tunnel(conn.remote_id()) else {
-                                conn.close(3u32.into(), b"not paired");
+                                conn.close(NOT_PAIRED.into(), b"not paired");
                                 bail!("{} is not paired", conn.remote_id().fmt_short());
                             };
                             if let Err(e) = this.announce_server(&conn).await {

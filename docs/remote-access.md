@@ -34,7 +34,7 @@ Uppmätt mellan simulerade nätverk på en och samma dator, inte över ett rikti
 
 | Händelse | Resultat |
 |---|---|
-| Headsetet får ny adress eller byter wifi | Bilden stannar i ungefär 0,5 sekunder, sedan fortsätter samma session |
+| Headsetet får ny adress eller byter wifi | Bilden stannar i 0,5 till 1,5 sekunder, sedan fortsätter samma session |
 | Datorn får en ny adress | Ungefär 1 sekund |
 | Servern stängs av mitt i | Ingenting märks. Den behövs först när ni ska hitta varandra igen |
 | Datorn blir strömlös | Visas som avstängd efter ungefär 20 sekunder |

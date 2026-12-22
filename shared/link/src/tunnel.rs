@@ -330,11 +330,16 @@ impl Tunnel {
         let id: u64 = rand::random();
         let mut conns = self.conn.subscribe();
         let mut accepted = false;
+        let mut carried = Instant::now();
         loop {
             // A program that has not got through yet should soon know that it cannot.
             let patience = if accepted { RESUME_WITHIN } else { Duration::from_secs(5) };
+            if carried.elapsed() > patience {
+                pipe.close();
+                return Ok(());
+            }
             let wait = conns.wait_for(|c| c.as_ref().is_some_and(|c| c.close_reason().is_none()));
-            let conn = match tokio::time::timeout(patience, wait).await {
+            let conn = match tokio::time::timeout(patience.saturating_sub(carried.elapsed()), wait).await {
                 Ok(Ok(conn)) => conn.clone().expect("checked above"),
                 _ => {
                     pipe.close();
@@ -355,7 +360,9 @@ impl Tunnel {
                 }
                 accepted = true;
                 let peer_received = u64::from_be_bytes(answer[1..].try_into().expect("8 bytes"));
-                pipe.carry(&mut tx, &mut rx, peer_received).await
+                let result = pipe.carry(&mut tx, &mut rx, peer_received).await;
+                carried = Instant::now();
+                result
             };
             match attempt.await {
                 Ok(()) => return Ok(()),
