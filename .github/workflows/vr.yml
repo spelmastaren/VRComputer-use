@@ -2,7 +2,7 @@ name: VR app
 
 on:
   push:
-    paths: ['vr/**', '.github/workflows/vr.yml']
+    paths: ['vr/**', 'shared/link/**', '.github/workflows/vr.yml']
 
 permissions:
   contents: read
@@ -30,20 +30,16 @@ jobs:
         with:
           path: ~/.android/debug.keystore
           key: vr-debug-key
-      # The connection library belongs to another part and is not on this branch yet.
-      - uses: actions/checkout@v4
-        with:
-          ref: 45455d8d3a308350be43d3a40e024c42f76c55e8
-          path: link-source
       - uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/bin/cargo-ndk
-            link-source/shared/link/target
-          key: vr-link-45455d8
+            shared/link/target
+          key: vr-link-${{ hashFiles('shared/link/**') }}
+          restore-keys: vr-link-
       - name: Build the connection library
-        working-directory: link-source/shared/link
+        working-directory: shared/link
         run: |
           rustup toolchain install stable --profile minimal --target aarch64-linux-android
           command -v cargo-ndk || cargo +stable install cargo-ndk --locked
