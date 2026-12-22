@@ -1,0 +1,53 @@
+name: Network
+
+on:
+  push:
+    branches: [main]
+    paths: &paths [shared/link/**, server/**, scripts/**, .github/workflows/network.yml]
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked
+        working-directory: server
+      - run: cargo test --locked
+        working-directory: shared/link
+      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
+        working-directory: shared/link
+      - run: pwsh scripts/tests/steamvr.tests.ps1
+
+  # Real programs behind simulated routers, with changed addresses and a stopped server.
+  networks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends iptables miniupnpd-iptables
+      - run: cargo build --release --locked
+        working-directory: server
+      - run: cargo build --release --locked
+        working-directory: shared/link
+      - run: sudo python3 shared/link/tests/network.py
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start the server as the guide says
+        working-directory: server
+        run: |
+          echo "VRCU_ADDRESS=127.0.0.1" > .env
+          docker compose up -d --build
+          sleep 3
+          docker compose logs | grep "Ready at"
+          docker compose exec -T vrcu-server test -s /data/setup-code
+          test "$(timeout 5 cat < /dev/tcp/127.0.0.1/7842 | wc -c)" -eq 65
