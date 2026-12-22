@@ -30,7 +30,7 @@ pub enum Exit {
 pub struct Settings {
     pub host: PairedHost,
     pub route: Arc<Route>,
-    /// Set in direct mode. `host` in it is filled in from the route.
+    /// Set in direct mode.
     pub video: Option<video::Options>,
 }
 
@@ -287,12 +287,8 @@ impl Session<'_> {
             }
         }
         let video = self.video.get_or_insert_with(|| {
-            let options = video::Options {
-                host: self.route.video_host(),
-                ..options.clone()
-            };
             Video::new(
-                options,
+                options.clone(),
                 self.host.sunshine_ports.clone(),
                 self.out_tx.clone(),
                 self.video_events_tx.clone(),

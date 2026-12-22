@@ -105,7 +105,6 @@ fn never_presses_unless_the_pc_looks_off() {
     let (client, seen) = fake_api("200 OK", OK);
     for state in [
         HostState::Ready,
-        HostState::OnWithoutApp,
         HostState::OnButUnreachable("x".into()),
         HostState::NotPaired,
         HostState::Unknown("x".into()),

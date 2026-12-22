@@ -1,10 +1,8 @@
-//! An open way to the host: through the peer-to-peer connection, or straight to an address.
-//!
-//! The rest of the client and `vrcu-power` do not know which of the two is used.
+//! An open way to the host, through the peer-to-peer connection.
 
-use crate::host::{check_ports, split_host, HostState, Link, CHECK_TIMEOUT, SIGN_OF_LIFE_PORTS};
+use crate::host::HostState;
 use anyhow::{Context, Result};
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -29,102 +27,66 @@ pub fn link_dir() -> Result<PathBuf> {
 }
 
 enum Way {
-    Address {
-        name: String,
-        port: u16,
-    },
     Peer {
         service: vrcu_link::Link,
         id: EndpointId,
         control: Forward,
+        runtime: Handle,
     },
+    Direct(SocketAddr),
 }
 
-pub struct Route {
-    way: Way,
-    runtime: Handle,
-}
+pub struct Route(Way);
 
 impl Route {
-    /// Opens the way. `dir` is [`link_dir`], except in tests. Blocks for [`Link::Peer`].
-    pub fn open(link: &Link, dir: &Path, name: &str, runtime: &Handle) -> Result<Self> {
-        let way = match link {
-            Link::Address(address) => {
-                let (name, port) = split_host(address);
-                Way::Address { name, port }
-            }
-            Link::Peer(id) => {
-                let id: EndpointId = id.parse().context("den sparade datorn är trasig")?;
-                runtime.block_on(async {
-                    let service = vrcu_link::Link::start(dir, name, false).await?;
-                    // Any free local port will do for the control channel. Moonlight is pickier.
-                    let free = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-                    let listen = free.local_addr()?;
-                    drop(free);
-                    let port = crate::host::CONTROL_PORT;
-                    let control = Forward {
-                        proto: Proto::Tcp,
-                        listen,
-                        port,
-                    };
-                    service
-                        .forward(id, control)
-                        .await
-                        .context("parkoppla igen")?;
-                    anyhow::Ok(Way::Peer {
-                        service,
-                        id,
-                        control,
-                    })
-                })?
-            }
-        };
-        Ok(Self {
-            way,
-            runtime: runtime.clone(),
+    /// Opens the way to the host with this key. `dir` is [`link_dir`], except in tests. Blocks.
+    pub fn open(id: &str, dir: &Path, name: &str, runtime: &Handle) -> Result<Self> {
+        let id: EndpointId = id.parse().context("den sparade datorn är trasig")?;
+        runtime.block_on(async {
+            let service = vrcu_link::Link::start(dir, name, false).await?;
+            // Any free local port will do for the control channel. Moonlight is pickier.
+            let free = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+            let listen = free.local_addr()?;
+            drop(free);
+            let port = crate::host::CONTROL_PORT;
+            let control = Forward {
+                proto: Proto::Tcp,
+                listen,
+                port,
+            };
+            service
+                .forward(id, control)
+                .await
+                .context("parkoppla igen")?;
+            let runtime = runtime.clone();
+            Ok(Self(Way::Peer {
+                service,
+                id,
+                control,
+                runtime,
+            }))
         })
+    }
+
+    /// Goes straight to an address, without the peer-to-peer connection. For tests.
+    pub fn direct(control: SocketAddr) -> Self {
+        Self(Way::Direct(control))
     }
 
     /// Finds out whether the host is on. Blocks.
     pub fn check(&self) -> HostState {
-        match &self.way {
-            Way::Address { name, port } => {
-                check_ports(name, *port, SIGN_OF_LIFE_PORTS, CHECK_TIMEOUT)
-            }
-            Way::Peer { .. } => {
-                let start = Instant::now();
-                loop {
-                    let state = self.status().and_then(|s| judge(&s, start.elapsed()));
-                    match state {
-                        Some(state) => return state,
-                        None => thread::sleep(Duration::from_millis(100)),
-                    }
-                }
-            }
-        }
-    }
-
-    /// Waits until the host app answers. Calls `tick` with the time passed, about once a second.
-    pub fn wait_until_ready(&self, limit: Duration, mut tick: impl FnMut(Duration)) -> bool {
         let start = Instant::now();
-        loop {
-            tick(start.elapsed());
-            let ready = match &self.way {
-                Way::Address { .. } => self.check() == HostState::Ready,
-                Way::Peer { .. } => self.status().is_some_and(|s| s.connected),
-            };
-            if ready {
-                return true;
+        while let Some(status) = self.status() {
+            if let Some(state) = judge(&status, start.elapsed()) {
+                return state;
             }
-            if start.elapsed() >= limit {
-                return false;
-            }
-            thread::sleep(Duration::from_secs(1));
+            thread::sleep(Duration::from_millis(100));
         }
+        HostState::Unknown("ingen anslutning att fråga".into())
     }
 
     fn status(&self) -> Option<Status> {
-        let Way::Peer { service, id, .. } = &self.way else {
+        let Way::Peer { service, id, .. } = &self.0 else {
             return None;
         };
         // A host that is missing from the list has been forgotten on this side.
@@ -148,23 +110,26 @@ impl Route {
 
     /// Opens a stream to the control channel.
     pub async fn control(&self) -> Result<TcpStream> {
-        let connect = async {
-            match &self.way {
-                Way::Address { name, port } => TcpStream::connect((name.as_str(), *port)).await,
-                Way::Peer { control, .. } => TcpStream::connect(control.listen).await,
+        let address = match &self.0 {
+            Way::Direct(address) => *address,
+            Way::Peer {
+                service,
+                id,
+                control,
+                ..
+            } => {
+                // The local port always accepts, so wait for the host itself.
+                let connected = service.wait_connected(*id, CONNECT_TIMEOUT).await;
+                let problem = || self.status().and_then(|s| s.problem);
+                anyhow::ensure!(
+                    connected,
+                    "{}",
+                    problem().map_or("datorn svarar inte", explain)
+                );
+                control.listen
             }
         };
-        if let Way::Peer { service, id, .. } = &self.way {
-            // The local port always accepts, so wait for the host itself.
-            let connected = service.wait_connected(*id, CONNECT_TIMEOUT).await;
-            let problem = || {
-                self.status()
-                    .and_then(|s| s.problem)
-                    .map_or("datorn svarar inte", explain)
-            };
-            anyhow::ensure!(connected, "{}", problem());
-        }
-        timeout(CONNECT_TIMEOUT, connect)
+        timeout(CONNECT_TIMEOUT, TcpStream::connect(address))
             .await
             .context("datorn svarar inte")?
             .context("kan inte ansluta till datorn")
@@ -172,7 +137,7 @@ impl Route {
 
     /// Makes one Sunshine instance reachable for Moonlight, at [`Route::video_host`].
     pub async fn open_video(&self, base: u16) -> Result<()> {
-        if let Way::Peer { service, id, .. } = &self.way {
+        if let Way::Peer { service, id, .. } = &self.0 {
             for (proto, port) in sunshine_ports(base) {
                 service
                     .forward(*id, Forward::same(proto, port))
@@ -183,17 +148,21 @@ impl Route {
         Ok(())
     }
 
-    pub fn video_host(&self) -> String {
-        match &self.way {
-            Way::Address { name, .. } => name.clone(),
-            Way::Peer { .. } => Ipv4Addr::LOCALHOST.to_string(),
+    /// Where Moonlight finds the Sunshine instances.
+    pub fn video_host(&self) -> IpAddr {
+        match &self.0 {
+            Way::Direct(address) => address.ip(),
+            Way::Peer { .. } => Ipv4Addr::LOCALHOST.into(),
         }
     }
 
     /// Tells the host that this device leaves, instead of letting it time out. Blocks.
     pub fn close(self) {
-        if let Way::Peer { service, .. } = self.way {
-            self.runtime.block_on(service.stop());
+        if let Way::Peer {
+            service, runtime, ..
+        } = self.0
+        {
+            runtime.block_on(service.stop());
         }
     }
 }

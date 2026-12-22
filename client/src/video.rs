@@ -2,6 +2,7 @@
 
 use crate::protocol::{Monitor, ToHost};
 use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -18,13 +19,12 @@ const MAX_QUICK_FAILURES: u32 = 5;
 #[derive(Debug, Clone)]
 pub struct Options {
     pub moonlight: String,
-    pub host: String,
+    /// Where the Sunshine instances are.
+    pub host: IpAddr,
     /// Name of this computer, shown on the host.
     pub name: String,
     pub monitors: Choice,
     pub bitrate_kbps: Option<u32>,
-    /// Passed on to `moonlight stream` unchanged.
-    pub extra: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,7 +42,7 @@ pub enum Event {
     Problem(String),
 }
 
-/// A display on this computer. The name is known only in Sway.
+/// A display on this computer. Without a name, Sway puts the window where it likes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Display {
     pub output: Option<String>,
@@ -79,7 +79,7 @@ pub fn choose(monitors: &[Monitor], choice: &Choice, displays: usize, step: i64)
 pub fn stream_arguments(options: &Options, monitor: &Monitor) -> Vec<String> {
     let mut arguments: Vec<String> = vec![
         "stream".into(),
-        address(&options.host, monitor.sunshine_port),
+        SocketAddr::new(options.host, monitor.sunshine_port).to_string(),
         APP.into(),
         "--resolution".into(),
         format!("{}x{}", monitor.width, monitor.height),
@@ -96,16 +96,7 @@ pub fn stream_arguments(options: &Options, monitor: &Monitor) -> Vec<String> {
     if let Some(bitrate) = options.bitrate_kbps {
         arguments.extend(["--bitrate".into(), bitrate.to_string()]);
     }
-    arguments.extend(options.extra.iter().cloned());
     arguments
-}
-
-fn address(host: &str, port: u16) -> String {
-    if host.contains(':') {
-        format!("[{host}]:{port}")
-    } else {
-        format!("{host}:{port}")
-    }
 }
 
 type Answers = Arc<Mutex<HashMap<u16, oneshot::Sender<Result<(), String>>>>>;
@@ -356,7 +347,7 @@ async fn pair(shared: &Shared, port: u16) -> Result<(), String> {
 
     let arguments = [
         "pair".into(),
-        address(&shared.options.host, port),
+        SocketAddr::new(shared.options.host, port).to_string(),
         "--pin".into(),
         pin.clone(),
     ];
@@ -391,7 +382,6 @@ fn start(moonlight: &str, arguments: &[String]) -> std::io::Result<Child> {
 
 /// Asks Moonlight to quit, so that the host ends the stream at once.
 async fn end(mut child: Child) {
-    #[cfg(unix)]
     if let Some(pid) = child.id() {
         // SAFETY: the child has not been waited for, so the process id is still its own.
         unsafe { libc::kill(pid as i32, libc::SIGTERM) };
@@ -413,16 +403,7 @@ async fn displays() -> Vec<Display> {
             return found;
         }
     }
-    let connected = std::fs::read_dir("/sys/class/drm")
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| {
-            std::fs::read_to_string(entry.path().join("status"))
-                .is_ok_and(|status| status.trim() == "connected")
-        })
-        .count();
-    vec![Display { output: None }; connected.max(1)]
+    vec![Display { output: None }]
 }
 
 fn parse_sway_outputs(json: &[u8]) -> Option<Vec<Display>> {
@@ -507,17 +488,16 @@ mod tests {
     fn moonlight_gets_the_size_and_rate_of_the_monitor() {
         let options = Options {
             moonlight: "moonlight".into(),
-            host: "fd7a::1".into(),
+            host: "fd7a::1".parse().unwrap(),
             name: "x".into(),
             monitors: Choice::Auto,
             bitrate_kbps: Some(80_000),
-            extra: vec!["--no-vsync".into()],
         };
         let line = stream_arguments(&options, &monitor("a", 0, true)).join(" ");
         assert!(
             line.starts_with("stream [fd7a::1]:47989 Desktop --resolution 2560x1440 --fps 144 ")
         );
-        assert!(line.ends_with("--bitrate 80000 --no-vsync"));
+        assert!(line.ends_with("--bitrate 80000"));
     }
 
     #[test]

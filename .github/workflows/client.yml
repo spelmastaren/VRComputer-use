@@ -1,0 +1,40 @@
+# The client is built into the Arch image, so it is tested on Arch too.
+name: Client
+
+on:
+  pull_request:
+    paths: &paths
+      - client/**
+      - shared/link/**
+      - shared/switchbot/**
+      - server/**
+      - .github/workflows/client.yml
+  push:
+    branches: [main]
+    paths: *paths
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    timeout-minutes: 45
+    env:
+      CARGO_TARGET_DIR: /tmp/target
+    steps:
+      - run: pacman -Syu --noconfirm --needed git rust pkgconf libinput systemd-libs gcc
+      - uses: actions/checkout@v4
+      - name: Power control
+        working-directory: shared/switchbot
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+      - name: Client
+        working-directory: client
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked

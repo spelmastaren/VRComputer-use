@@ -1,5 +1,4 @@
 //! The client against a mock host over real TLS, with a script in place of Moonlight.
-#![cfg(unix)]
 
 use futures_util::{SinkExt, StreamExt};
 use rustls::pki_types::PrivatePkcs8KeyDer;
@@ -19,7 +18,7 @@ use vrcu_client::engine::Input;
 use vrcu_client::protocol::{Button, ToHost};
 use vrcu_client::session::{self, Exit, Observer, Settings};
 use vrcu_client::video::{Choice, Options};
-use vrcu_switchbot::host::{HostState, Link, PairedHost};
+use vrcu_switchbot::host::{HostState, PairedHost};
 use vrcu_switchbot::route::{explain_pairing, Route};
 
 const LAYOUT: &str = r#"{"type":"layout","monitors":[
@@ -27,7 +26,7 @@ const LAYOUT: &str = r#"{"type":"layout","monitors":[
     {"id":"main","name":"M","x":0,"y":0,"width":2560,"height":1440,"refresh_hz":144.0,"scale":1.0,"primary":true,"sunshine_port":47989}]}"#;
 
 struct MockHost {
-    link: Link,
+    address: std::net::SocketAddr,
     cert: String,
     /// Everything the client sent, apart from pings.
     seen: mpsc::UnboundedReceiver<ToHost>,
@@ -57,7 +56,7 @@ async fn mock_host_on(port: u16) -> MockHost {
     .unwrap();
     let acceptor = TlsAcceptor::from(Arc::new(config));
     let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
-    let link = Link::Address(listener.local_addr().unwrap().to_string());
+    let address = listener.local_addr().unwrap();
     let (seen_tx, seen) = mpsc::unbounded_channel();
     let (say, mut to_say) = mpsc::unbounded_channel::<String>();
     let claimed = cert.clone();
@@ -102,7 +101,7 @@ async fn mock_host_on(port: u16) -> MockHost {
         }
     });
     MockHost {
-        link,
+        address,
         cert,
         seen,
         say,
@@ -112,7 +111,7 @@ async fn mock_host_on(port: u16) -> MockHost {
 impl MockHost {
     fn paired(&self) -> PairedHost {
         PairedHost {
-            link: self.link.clone(),
+            id: "unused".into(),
             token: "T".into(),
             cert_sha256: self.cert.clone(),
             sunshine_ports: vec![],
@@ -207,17 +206,8 @@ impl Observer for Log {
     }
 }
 
-fn address_route(link: &Link) -> Route {
-    Route::open(
-        link,
-        Path::new("unused"),
-        "test",
-        &tokio::runtime::Handle::current(),
-    )
-    .unwrap()
-}
-
 fn start(
+    address: std::net::SocketAddr,
     host: PairedHost,
     video: Option<Options>,
 ) -> (
@@ -225,7 +215,7 @@ fn start(
     Log,
     tokio::task::JoinHandle<anyhow::Result<Exit>>,
 ) {
-    let route = Arc::new(address_route(&host.link));
+    let route = Arc::new(Route::direct(address));
     start_on(route, host, video)
 }
 
@@ -265,8 +255,8 @@ async fn finish(task: tokio::task::JoinHandle<anyhow::Result<Exit>>) -> Exit {
 async fn pairs_and_refuses_wrong_code_and_wrong_certificate() {
     let host = mock_host().await;
     let connect = |pinned: Option<String>| {
-        let link = host.link.clone();
-        async move { Control::connect(address_route(&link).control().await?, pinned.as_deref()).await }
+        let address = host.address;
+        async move { Control::connect(Route::direct(address).control().await?, pinned.as_deref()).await }
     };
     let (token, cert) = connect(None)
         .await
@@ -291,7 +281,7 @@ async fn pairs_and_refuses_wrong_code_and_wrong_certificate() {
 #[tokio::test]
 async fn vr_mode_controls_the_host_until_released() {
     let mut host = mock_host().await;
-    let (mut devices, _, task) = start(host.paired(), None);
+    let (mut devices, _, task) = start(host.address, host.paired(), None);
     assert!(matches!(
         host.next().await,
         ToHost::Hello { version: 0, .. }
@@ -336,7 +326,7 @@ async fn vr_mode_controls_the_host_until_released() {
 #[tokio::test]
 async fn gives_input_back_when_the_connection_drops_and_takes_it_again() {
     let mut host = mock_host().await;
-    let (mut devices, log, task) = start(host.paired(), None);
+    let (mut devices, log, task) = start(host.address, host.paired(), None);
     host.next().await;
     devices.wait(true).await;
     host.say.send(String::new()).unwrap();
@@ -363,7 +353,7 @@ async fn unknown_client_must_pair_again() {
         token: "old".into(),
         ..host.paired()
     };
-    let (devices, log, task) = start(paired, None);
+    let (devices, log, task) = start(host.address, paired, None);
     assert_eq!(finish(task).await, Exit::NotPaired);
     assert!(log
         .0
@@ -418,13 +408,12 @@ async fn direct_mode_pairs_moonlight_and_changes_monitor() {
     let mut host = mock_host().await;
     let options = Options {
         moonlight,
-        host: String::new(),
+        host: host.address.ip(),
         name: "laptop".into(),
         monitors: Choice::Only(vec!["left".into(), "main".into()]),
         bitrate_kbps: None,
-        extra: vec![],
     };
-    let (mut devices, log, task) = start(host.paired(), Some(options));
+    let (mut devices, log, task) = start(host.address, host.paired(), Some(options));
     host.next().await;
     devices.wait(true).await;
 
@@ -514,13 +503,12 @@ fn works_through_the_peer_to_peer_connection() {
         (server, host, service, paired)
     });
 
-    let link = Link::Peer(paired.id.to_string());
-    let route =
-        Arc::new(Route::open(&link, client_dir.path(), "klient", runtime.handle()).unwrap());
+    let id = paired.id.to_string();
+    let route = Arc::new(Route::open(&id, client_dir.path(), "klient", runtime.handle()).unwrap());
     assert_eq!(route.check(), HostState::Ready);
     runtime.block_on(async {
         let known = PairedHost {
-            link,
+            id,
             ..host.paired()
         };
         let (mut devices, _, task) = start_on(route.clone(), known, None);

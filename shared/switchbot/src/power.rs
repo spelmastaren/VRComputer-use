@@ -1,7 +1,7 @@
 //! The rules for when the Bot may be pressed.
 
 use crate::host::HostState;
-use crate::secrets::{Location, Secrets};
+use crate::secrets::Secrets;
 use crate::switchbot::{Client, Credentials, Error};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -31,7 +31,7 @@ impl Config {
             .context("sparade SwitchBot-uppgifter är trasiga")
     }
 
-    pub fn save(&self, secrets: &Secrets) -> Result<Location> {
+    pub fn save(&self, secrets: &Secrets) -> Result<()> {
         anyhow::ensure!(
             !self.credentials.token.is_empty()
                 && !self.credentials.secret.is_empty()

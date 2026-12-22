@@ -22,8 +22,8 @@ impl fmt::Debug for Credentials {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all(deserialize = "camelCase"))]
 pub struct Device {
     pub device_id: String,
     #[serde(default)]
