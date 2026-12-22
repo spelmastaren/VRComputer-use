@@ -1,0 +1,30 @@
+[package]
+name = "vrcu-client"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "The part of the Arch system that controls the host, and can show its monitors"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+getrandom = "0.3"
+gethostname = "1"
+input = "0.10"
+libc = "0.2"
+rustls = "0.23"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+socket2 = "0.6"
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-rustls = "0.26"
+tokio-tungstenite = "0.30"
+vrcu-link = { path = "../shared/link" }
+vrcu-switchbot = { path = "../shared/switchbot" }
+
+[dev-dependencies]
+rcgen = "0.14"
+tempfile = "3"
+vrcu-server = { path = "../server" }
