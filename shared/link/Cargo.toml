@@ -1,0 +1,40 @@
+[package]
+name = "vrcu-link"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.91"
+license = "GPL-3.0-or-later"
+description = "Peer-to-peer connection between the VR Computer use apps, identified by key instead of IP address"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[features]
+# Java bindings for the Quest app (se.vrcu.link.VrcuLink).
+jni = ["dep:jni"]
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+bytes = "1"
+futures-lite = "2"
+hmac = "0.12"
+iroh = "1.7"
+iroh-mdns-address-lookup = "0.6"
+jni = { version = "0.21", optional = true }
+rand = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+socket2 = "0.6"
+spake2 = "0.4"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "io-std", "sync", "time", "macros"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+tempfile = "3"
+vrcu-server = { path = "../../server" }
+
+[profile.release]
+lto = "thin"
