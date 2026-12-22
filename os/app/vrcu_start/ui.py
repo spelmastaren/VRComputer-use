@@ -94,7 +94,8 @@ class Window(Gtk.ApplicationWindow):
             footer.append(item)
         layout.append(footer)
 
-        self.fullscreen()
+        # Not full screen: Sway would keep Moonlight hidden behind it. A lone window without
+        # borders fills the screen anyway.
         self.work(self.flow.begin, self.show_screen)
 
     @staticmethod

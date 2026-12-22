@@ -265,7 +265,11 @@ def checksum(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-FIRMWARE_SETTINGS = "cd /sys/firmware/efi/efivars && sha256sum $(ls | grep -v ^Loader) | sha256sum"
+def firmware_settings(vm):
+    _, output = vm.shell("cd /sys/firmware/efi/efivars; ls Boot0*; "
+                         "sha256sum $(ls | grep -v ^Loader) | sha256sum")
+    expect("Boot0000" in output, "datorns startmeny går att läsa", output)
+    return re.search(r"\b[0-9a-f]{64}\b", output).group()
 
 
 def check_no_trace(vm):
@@ -291,7 +295,7 @@ def check_no_trace(vm):
 
 def run_first(vm):
     vm.wait_for_start()
-    settings = vm.shell(FIRMWARE_SETTINGS)[1].splitlines()[-1]
+    settings = firmware_settings(vm)
     check_no_trace(vm)
     vm.picture("1-valj-losenord")
     answer = vm.shell("vrcu-helper status; lsblk")[1]
@@ -313,8 +317,7 @@ def run_first(vm):
     expect(code != 0, "vr kan inte köra andra kommandon som root")
     time.sleep(12 * SLOW)
     vm.picture("2-lage")
-    expect(settings == vm.shell(FIRMWARE_SETTINGS)[1].splitlines()[-1],
-           "datorns startinställningar är oförändrade")
+    expect(settings == firmware_settings(vm), "datorns startinställningar är oförändrade")
     vm.shell("echo kvar > /var/lib/vrcu/data/user/marker; sync")
     vm.power_off()
 
@@ -374,8 +377,10 @@ def run_connection(vm, host):
              "moonlight >/tmp/moonlight.log 2>&1 & }")
     time.sleep(12 * SLOW)
     vm.picture("9-moonlight")
-    code, _ = vm.shell("pgrep -x moonlight")
-    expect(code == 0, "Moonlight, som visar bilden, startar", vm.shell("cat /tmp/moonlight.log")[1])
+    _, windows = vm.shell(f"{as_vr} swaymsg -s $(ls /run/user/1000/sway-ipc.*) -t get_tree"
+                          " | grep -A60 -i 'app_id.*moonlight' | grep '\"visible\"'")
+    expect('"visible": true' in windows, "Moonlight, som visar bilden, syns på skärmen",
+           windows + vm.shell("cat /tmp/moonlight.log")[1])
     vm.shell("pkill -x moonlight")
 
 
