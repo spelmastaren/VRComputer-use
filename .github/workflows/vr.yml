@@ -33,7 +33,7 @@ jobs:
       # The connection library belongs to another part and is not on this branch yet.
       - uses: actions/checkout@v4
         with:
-          ref: 7449e18f55afec2255709b3e18e57b8fb0a91f25
+          ref: 45455d8d3a308350be43d3a40e024c42f76c55e8
           path: link-source
       - uses: actions/cache@v4
         with:
@@ -41,7 +41,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/bin/cargo-ndk
             link-source/shared/link/target
-          key: vr-link-7449e18
+          key: vr-link-45455d8
       - name: Build the connection library
         working-directory: link-source/shared/link
         run: |
