@@ -54,6 +54,7 @@ public final class SteamVrStart {
             case "alvr_missing" -> "ALVR är inte installerat på datorn.";
             case "alvr_no_answer" -> "ALVR på datorn svarar inte. Starta om det och försök igen.";
             case "alvr_refused" -> "ALVR på datorn släppte inte in headsetet.";
+            case "not_logged_in" -> "Ingen är inloggad på datorn. Logga in i Windows härifrån först.";
             default -> "SteamVR kunde inte starta. " + message;
         };
     }
