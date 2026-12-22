@@ -7,7 +7,7 @@ import java.util.ArrayList;
 import java.util.List;
 import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
-import se.vrcu.core.net.HostRoute.Presence;
+import se.vrcu.core.net.HostRoute.Reach;
 
 class LinkRouteTest {
     private final List<JSONObject> asked = new ArrayList<>();
@@ -18,18 +18,28 @@ class LinkRouteTest {
         return answer;
     }, "abc");
 
-    private Presence when(String status) {
+    private Reach when(String status) {
         answer = status;
-        return route.presence();
+        return route.reach();
+    }
+
+    private static String host(String id, boolean connected, String presence, String problem) {
+        return "[{\"id\":\"x\",\"connected\":true,\"presence\":\"online\",\"problem\":null},{\"id\":\"" + id
+                + "\",\"connected\":" + connected + ",\"presence\":\"" + presence + "\",\"problem\":" + problem + "}]";
     }
 
     @Test void onlyAClearAnswerAboutThisHostCounts() {
-        assertEquals(Presence.ONLINE, when("[{\"id\":\"x\",\"presence\":\"offline\"},{\"id\":\"abc\",\"presence\":\"online\"}]"));
-        assertEquals(Presence.OFFLINE, when("[{\"id\":\"abc\",\"presence\":\"offline\"}]"));
-        assertEquals(Presence.UNKNOWN, when("[{\"id\":\"abc\",\"presence\":\"unknown\"}]"));
-        assertEquals(Presence.UNKNOWN, when("[{\"id\":\"x\",\"presence\":\"offline\"}]"));
-        assertEquals(Presence.UNKNOWN, when("{\"error\":\"not running\"}"));
-        assertEquals(Presence.UNKNOWN, when(null));
+        assertEquals(Reach.CONNECTED, when(host("abc", true, "online", "null")));
+        assertEquals(Reach.OFFLINE, when(host("abc", false, "offline", "null")));
+        assertEquals(Reach.UNKNOWN, when(host("abc", false, "online", "null")));
+        assertEquals(Reach.UNKNOWN, when(host("abc", false, "unknown", "null")));
+        assertEquals(Reach.UNKNOWN, when(host("y", false, "offline", "null")));
+        assertEquals(Reach.NO_DIRECT_PATH, when(host("abc", false, "online", "\"no_direct_path\"")));
+        assertEquals(Reach.UDP_BLOCKED, when(host("abc", false, "unknown", "\"udp_blocked\"")));
+        assertEquals(Reach.NOT_PAIRED, when(host("abc", false, "online", "\"not_paired\"")));
+        assertEquals(Reach.NO_SERVER, when(host("abc", false, "unknown", "\"no_server\"")));
+        assertEquals(Reach.UNKNOWN, when("{\"error\":\"not running\"}"));
+        assertEquals(Reach.UNKNOWN, when(null));
     }
 
     @Test void opensEveryPortMoonlightNeedsAndNotTheAdminPage() throws Exception {
@@ -39,9 +49,10 @@ class LinkRouteTest {
         assertTrue(asked.stream().allMatch(a -> a.getString("peer").equals("abc")));
     }
 
-    @Test void theControlChannelIsOnePort() throws Exception {
+    @Test void theControlChannelLetsTheHostReachSteamVrsAppFirst() throws Exception {
         route.resolve(ControlClient.PORT);
-        assertEquals(1, asked.size());
+        assertEquals(List.of("expose 9943", "expose 9944", "forward 47800"),
+                asked.stream().map(a -> a.getString("cmd") + " " + a.getInt("port")).toList());
     }
 
     @Test void saysWhyAPortCannotBeOpened() {

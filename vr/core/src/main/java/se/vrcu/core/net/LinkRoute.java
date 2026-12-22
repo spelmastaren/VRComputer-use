@@ -19,6 +19,8 @@ public final class LinkRoute implements HostRoute {
     private static final String HERE = "127.0.0.1";
     /** What Moonlight uses, counted from the Sunshine instance's base port. */
     private static final int[] STREAM_TCP = {-5, 0, 21}, STREAM_UDP = {9, 10, 11};
+    /** Where ALVR, the headset's SteamVR app, waits for the host. */
+    private static final int[] STEAMVR_TCP = {9943, 9944};
 
     private final Link link;
     private final String hostId;
@@ -28,42 +30,53 @@ public final class LinkRoute implements HostRoute {
         this.hostId = hostId;
     }
 
-    @Override public Presence presence() {
+    @Override public Reach reach() {
         try {
             JSONArray hosts = new JSONArray(link.command("{\"cmd\":\"status\"}"));
             for (int i = 0; i < hosts.length(); i++) {
                 JSONObject host = hosts.getJSONObject(i);
                 if (!host.getString("id").equals(hostId)) continue;
-                return switch (host.getString("presence")) {
-                    case "online" -> Presence.ONLINE;
-                    case "offline" -> Presence.OFFLINE;
-                    default -> Presence.UNKNOWN;
+                if (host.getBoolean("connected")) return Reach.CONNECTED;
+                if (host.getString("presence").equals("offline")) return Reach.OFFLINE;
+                return switch (host.optString("problem")) {
+                    case "no_direct_path" -> Reach.NO_DIRECT_PATH;
+                    case "udp_blocked" -> Reach.UDP_BLOCKED;
+                    case "not_paired" -> Reach.NOT_PAIRED;
+                    case "no_server" -> Reach.NO_SERVER;
+                    default -> Reach.UNKNOWN;
                 };
             }
         } catch (IOException | JSONException e) {
             // Whatever went wrong went wrong in the headset.
         }
-        return Presence.UNKNOWN;
+        return Reach.UNKNOWN;
     }
 
     @Override public Endpoint resolve(int hostPort) throws IOException {
-        if (hostPort == ControlClient.PORT) {
-            forward("tcp", hostPort);
-        } else {
-            for (int offset : STREAM_TCP) forward("tcp", hostPort + offset);
-            for (int offset : STREAM_UDP) forward("udp", hostPort + offset);
+        try {
+            if (hostPort == ControlClient.PORT) {
+                // Before the host hears from the headset, because that is when it connects to them.
+                for (int port : STEAMVR_TCP) {
+                    ask(new JSONObject().put("cmd", "expose").put("proto", "tcp").put("port", port));
+                }
+                forward("tcp", hostPort);
+            } else {
+                for (int offset : STREAM_TCP) forward("tcp", hostPort + offset);
+                for (int offset : STREAM_UDP) forward("udp", hostPort + offset);
+            }
+        } catch (JSONException e) {
+            throw new IOException("unexpected answer from the connection library", e);
         }
         return new Endpoint(HERE, hostPort);
     }
 
     /** Asking again for a port that is already open does nothing. */
-    private void forward(String protocol, int port) throws IOException {
-        try {
-            checked(link.command(new JSONObject().put("cmd", "forward").put("peer", hostId)
-                    .put("proto", protocol).put("port", port).toString()));
-        } catch (JSONException e) {
-            throw new IOException("unexpected answer from the connection library", e);
-        }
+    private void forward(String protocol, int port) throws IOException, JSONException {
+        ask(new JSONObject().put("cmd", "forward").put("peer", hostId).put("proto", protocol).put("port", port));
+    }
+
+    private void ask(JSONObject command) throws IOException, JSONException {
+        checked(link.command(command.toString()));
     }
 
     @Override public void hurry() {

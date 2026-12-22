@@ -111,7 +111,14 @@ public final class SetupActivity extends Activity {
             return "Koden är fel eller har gått ut. Visa en ny i värdappen.";
         }
         if (error.contains("too many attempts")) return "För många försök. Vänta en minut.";
-        if (error.contains("server address") || error.contains("cannot reach the server")
+        if (error.contains("do not allow a direct connection")) {
+            return "Datorn är på, men nätverken släpper inte fram en direkt anslutning. Slå på UPnP i routern hemma, "
+                    + "eller öppna UDP-port 47801 till datorn.";
+        }
+        if (error.contains("(UDP)")) {
+            return "Nätverket här blockerar anslutningen. Byt till ett annat, till exempel mobilens internetdelning.";
+        }
+        if (error.contains("server address") || error.contains("not our server") || error.contains("cannot reach the server")
                 || error.contains("server does not answer")) {
             return "Servern svarar inte. Kolla adressen och headsetets wifi.";
         }

@@ -8,13 +8,13 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.*;
-import se.vrcu.core.net.HostRoute.Presence;
+import se.vrcu.core.net.HostRoute.Reach;
 import se.vrcu.core.net.HostSession.State;
 
 class HostSessionTest {
     private final BlockingQueue<State> states = new LinkedBlockingQueue<>();
     private final AtomicInteger presses = new AtomicInteger(), hurries = new AtomicInteger();
-    private volatile Presence host = Presence.OFFLINE;
+    private volatile Reach host = Reach.OFFLINE;
     private volatile String detail;
     private volatile IOException botError;
     private HostSession session;
@@ -25,7 +25,7 @@ class HostSessionTest {
             @Override public void onConnection(ControlClient c) {}
         };
         HostRoute route = new HostRoute() {
-            @Override public Presence presence() { return host; }
+            @Override public Reach reach() { return host; }
             @Override public Endpoint resolve(int port) { return new Endpoint("host", port); }
             @Override public void hurry() { hurries.incrementAndGet(); }
         };
@@ -54,10 +54,10 @@ class HostSessionTest {
         session.pressStart();
         expect(State.STARTING);
         session.pressStart();
-        host = Presence.UNKNOWN;
+        host = Reach.UNKNOWN;
         Thread.sleep(100);
         assertTrue(states.isEmpty(), "a network that comes and goes does not end the wait");
-        host = Presence.ONLINE;
+        host = Reach.CONNECTED;
         expect(State.CONNECTING);
         assertEquals(1, presses.get());
     }
@@ -68,14 +68,14 @@ class HostSessionTest {
         expect(State.LOOKS_OFF);
         session.pressStart();
         expect(State.CONFIRM_START);
-        host = Presence.ONLINE;
+        host = Reach.CONNECTED;
         session.pressStart();
         expect(State.CONNECTING);
         assertEquals(0, presses.get());
     }
 
     @Test void neverOffersToPressWhenOnlyTheNetworkIsAtFault() throws Exception {
-        host = Presence.UNKNOWN;
+        host = Reach.UNKNOWN;
         start(60_000);
         expect(State.CHECKING);
         Thread.sleep(80);
@@ -87,9 +87,25 @@ class HostSessionTest {
         assertEquals(0, presses.get());
         session.retry();
         expect(State.CHECKING);
-        host = Presence.OFFLINE;
+        host = Reach.OFFLINE;
         expect(State.LOOKS_OFF);
         assertEquals(1, hurries.get());
+    }
+
+    @Test void explainsWhyTheHostCannotBeReachedAndNeverPresses() throws Exception {
+        host = Reach.NO_SERVER;
+        start(60_000);
+        expect(State.CHECKING);
+        expect(State.NO_SERVER);
+        host = Reach.UDP_BLOCKED;
+        expect(State.UDP_BLOCKED);
+        host = Reach.NO_DIRECT_PATH;
+        expect(State.NO_DIRECT_PATH);
+        session.pressStart();
+        session.pressStart();
+        host = Reach.NOT_PAIRED;
+        expect(State.NOT_PAIRED);
+        assertEquals(0, presses.get());
     }
 
     @Test void givesUpWithoutASecondPress() throws Exception {
@@ -126,7 +142,7 @@ class HostSessionTest {
         start(60_000);
         expect(State.CHECKING);
         expect(State.LOOKS_OFF);
-        host = Presence.ONLINE;
+        host = Reach.CONNECTED;
         expect(State.CONNECTING);
     }
 }

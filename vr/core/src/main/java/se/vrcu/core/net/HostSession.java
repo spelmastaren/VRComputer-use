@@ -16,7 +16,8 @@ import java.util.function.Supplier;
  */
 public final class HostSession {
     public enum State { CHECKING, CONNECTING, CONNECTED, LOOKS_OFF, CONFIRM_START, STARTING,
-        START_TIMED_OUT, CANNOT_TELL, NOT_PAIRED }
+        START_TIMED_OUT, CANNOT_TELL, NO_SERVER, UDP_BLOCKED,
+        NO_DIRECT_PATH, NOT_PAIRED }
 
     public interface Presser { void press() throws IOException; }
 
@@ -79,8 +80,8 @@ public final class HostSession {
                 set(State.CONFIRM_START, "");
             } else if (state == State.CONFIRM_START) {
                 // The answer can be minutes old, and someone may have turned the computer on since.
-                HostRoute.Presence now = route.presence();
-                if (now != HostRoute.Presence.OFFLINE) {
+                HostRoute.Reach now = route.reach();
+                if (now != HostRoute.Reach.OFFLINE) {
                     react(now);
                     return;
                 }
@@ -122,20 +123,29 @@ public final class HostSession {
         if (next != null) next.cancel(false);
         if (state == State.CONNECTED || state == State.CONNECTING || state == State.NOT_PAIRED) return;
         if (state == null) set(State.CHECKING, "");
-        react(route.presence());
+        react(route.reach());
     }
 
-    private void react(HostRoute.Presence presence) {
-        if (presence == HostRoute.Presence.ONLINE) {
+    private void react(HostRoute.Reach reach) {
+        if (reach == HostRoute.Reach.CONNECTED) {
             open();
             return;
         }
         if (state == State.STARTING) {
             if (passed(startedAt, startLimitMs)) set(State.START_TIMED_OUT, "");
-        } else if (presence == HostRoute.Presence.UNKNOWN) {
-            if (state != State.CHECKING || passed(searchingSince, searchLimitMs)) set(State.CANNOT_TELL, "");
-        } else if (state != State.CONFIRM_START && state != State.START_TIMED_OUT) {
-            set(State.LOOKS_OFF, "");
+        } else {
+            switch (reach) {
+                case OFFLINE -> {
+                    if (state != State.CONFIRM_START && state != State.START_TIMED_OUT) set(State.LOOKS_OFF, "");
+                }
+                case NO_DIRECT_PATH -> set(State.NO_DIRECT_PATH, "");
+                case UDP_BLOCKED -> set(State.UDP_BLOCKED, "");
+                case NO_SERVER -> set(State.NO_SERVER, "");
+                case NOT_PAIRED -> set(State.NOT_PAIRED, "");
+                default -> {
+                    if (state != State.CHECKING || passed(searchingSince, searchLimitMs)) set(State.CANNOT_TELL, "");
+                }
+            }
         }
         again();
     }
@@ -199,6 +209,9 @@ public final class HostSession {
         }
         @Override public void onPointerLocked(boolean locked) { run(() -> listener.onPointerLocked(locked)); }
         @Override public void onInputOwner(boolean headset) { run(() -> listener.onInputOwner(headset)); }
+        @Override public void onSteamVr(String s, String problem, String message) {
+            run(() -> listener.onSteamVr(s, problem, message));
+        }
         @Override public void onLatency(int millis) { run(() -> listener.onLatency(millis)); }
         @Override public void onSunshinePaired(int port, boolean ok, String message) {
             run(() -> listener.onSunshinePaired(port, ok, message));
@@ -211,7 +224,7 @@ public final class HostSession {
                 if ("auth_failed".equals(code)) {
                     set(State.NOT_PAIRED, "");
                 } else {
-                    set(State.CHECKING, message);
+                    set(State.CHECKING, "");
                     again();
                 }
             });

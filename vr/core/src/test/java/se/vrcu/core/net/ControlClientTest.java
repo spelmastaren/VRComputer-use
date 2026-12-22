@@ -50,6 +50,7 @@ class ControlClientTest {
         @Override public void onLayout(List<Monitor> m) { events.add(m); }
         @Override public void onInputOwner(boolean headset) { events.add("owner " + headset); }
         @Override public void onSunshinePaired(int port, boolean ok, String m) { events.add(port + " " + ok); }
+        @Override public void onSteamVr(String s, String p, String m) { events.add("steamvr " + s + " " + p); }
         @Override public void onLatency(int ms) { events.add("latency " + (ms >= 0 && ms < 1000)); }
         @Override public void onClosed(String code, String message) { events.add("closed " + code); }
         @Override public void onState(State s, String d) { events.add(s); }
@@ -88,6 +89,7 @@ class ControlClientTest {
         c.mouseButton("left", true);
         c.wheel(0, 120);
         c.sunshinePair(47989, "1234", "Quest 3");
+        c.startSteamVr();
         c.releaseAll();
         for (String expected : new String[] {
                 "{\"type\":\"key\",\"scancode\":57400,\"down\":true}",
@@ -95,16 +97,19 @@ class ControlClientTest {
                 "{\"type\":\"mouse_button\",\"button\":\"left\",\"down\":true}",
                 "{\"type\":\"wheel\",\"dx\":0,\"dy\":120}",
                 "{\"type\":\"sunshine_pair\",\"sunshine_port\":47989,\"pin\":\"1234\",\"name\":\"Quest 3\"}",
+                "{\"type\":\"steamvr_start\"}",
                 "{\"type\":\"release_all\"}"}) {
             JSONObject got = fromClient();
             assertTrue(got.similar(new JSONObject(expected)), got.toString());
         }
         client.send("{\"type\":\"input_owner\",\"role\":\"client\"}");
         client.send("{\"type\":\"sunshine_paired\",\"sunshine_port\":47989,\"ok\":true,\"message\":\"\"}");
+        client.send("{\"type\":\"steamvr\",\"state\":\"failed\",\"problem\":\"steam_missing\",\"message\":\"\"}");
         client.send("{\"type\":\"something_new\"}");
         client.send(LAYOUT);
         assertEquals("owner false", event());
         assertEquals("47989 true", event());
+        assertEquals("steamvr failed steam_missing", event());
         assertEquals("1", ((List<Monitor>) event()).get(0).id());
         c.ping();
         client.send(fromClient().put("type", "pong").toString());
@@ -113,7 +118,7 @@ class ControlClientTest {
 
     @Test void theSessionConnectsReconnectsAndStopsWhenUnpaired() throws Exception {
         HostSession session = new HostSession(new HostRoute() {
-            @Override public Presence presence() { return Presence.ONLINE; }
+            @Override public Reach reach() { return Reach.CONNECTED; }
             @Override public Endpoint resolve(int port) { return endpoint(); }
             @Override public void hurry() {}
         }, null, listener, (h, l) -> ControlClient.connect(h, new ControlClient.Credentials("t0k", fingerprint), l),

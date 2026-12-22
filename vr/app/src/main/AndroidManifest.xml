@@ -18,6 +18,12 @@
     <uses-feature android:name="com.oculus.feature.PASSTHROUGH" android:required="false" />
     <uses-feature android:name="oculus.software.handtracking" android:required="false" />
 
+    <!-- Android hides other apps that are not named here -->
+    <queries>
+        <package android:name="alvr.client.stable" />
+        <package android:name="alvr.client" />
+    </queries>
+
     <application
         android:allowBackup="false"
         android:icon="@drawable/icon"

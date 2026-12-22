@@ -30,6 +30,8 @@ public final class ControlClient implements InputSink {
         default void onPointerLocked(boolean locked) {}
         default void onInputOwner(boolean headset) {}
         default void onSunshinePaired(int port, boolean ok, String message) {}
+        /** @param state starting, ready or failed */
+        default void onSteamVr(String state, String problem, String message) {}
         default void onLatency(int millis) {}
         /** @param code the host's error code, or null when the connection was lost */
         default void onClosed(String code, String message) {}
@@ -74,6 +76,8 @@ public final class ControlClient implements InputSink {
                 case "input_owner" -> listener.onInputOwner(m.getString("role").equals("vr"));
                 case "sunshine_paired" -> listener.onSunshinePaired(m.getInt("sunshine_port"),
                         m.getBoolean("ok"), m.optString("message"));
+                case "steamvr" -> listener.onSteamVr(m.getString("state"), m.optString("problem"),
+                        m.optString("message"));
                 case "pong" -> listener.onLatency((int) (System.nanoTime() / 1_000_000 - m.getLong("t")));
                 case "error" -> {
                     refused = m.getString("code");
@@ -116,6 +120,9 @@ public final class ControlClient implements InputSink {
     public void sunshinePair(int port, String pin, String deviceName) {
         send(message("sunshine_pair").put("sunshine_port", port).put("pin", pin).put("name", deviceName));
     }
+
+    /** Asks the host to start SteamVR and get it ready for this headset. */
+    public void startSteamVr() { send(message("steamvr_start")); }
 
     public void releaseAll() { send(message("release_all")); }
 

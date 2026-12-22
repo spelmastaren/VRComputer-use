@@ -32,6 +32,8 @@ som helst. Vill du kunna starta datorn härifrån lägger du också till din Swi
   bort det virtuella. När en klientdator styr försvinner båda.
 - Byter du till en annan app pausas bilderna men anslutningen hålls igång, så att allt är framme när du
   kommer tillbaka.
+- **Gå in i SteamVR** i menyn startar SteamVR på datorn och öppnar sedan appen ALVR i headsetet. ALVR
+  måste vara installerat på båda. Gå tillbaka hit för att få skärmarna igen.
 - **Starta datorn** syns bara när datorn verkar vara av, och trycker en gång efter att du svarat ja.
 
 ## Så är den byggd

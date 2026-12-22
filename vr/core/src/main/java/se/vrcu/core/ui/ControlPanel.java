@@ -7,7 +7,7 @@ import se.vrcu.core.net.HostSession.State;
 /** What the floating panel says and which buttons it has. Positions are metres from its top left. */
 public record ControlPanel(String title, String text, List<Button> buttons, float width, float height) {
     public enum Action { START, CONFIRM_START, CANCEL_START, RETRY, PLACE_ON_TABLE, CENTRE_SCREENS, LARGER,
-        SMALLER, KEYBOARD, TRACKPAD, ROOM, MENU, QUIT }
+        SMALLER, KEYBOARD, TRACKPAD, ROOM, STEAMVR, MENU, QUIT }
 
     public record Button(Action action, String label, float x, float y, float w, float h) {
         boolean contains(float u, float v) { return u >= x && v >= y && u < x + w && v < y + h; }
@@ -36,8 +36,8 @@ public record ControlPanel(String title, String text, List<Button> buttons, floa
                     ? row(Action.START, "Starta datorn", Action.RETRY, "Försök igen")
                     : row(Action.RETRY, "Försök igen");
             case CONFIRM_START -> row(Action.CONFIRM_START, "Ja, starta datorn", Action.CANCEL_START, "Avbryt");
-            case START_TIMED_OUT, CANNOT_TELL -> row(Action.RETRY, "Försök igen");
-            case CONNECTED -> row(Action.MENU, "Stäng menyn");
+            case START_TIMED_OUT, CANNOT_TELL, NO_SERVER, UDP_BLOCKED, NO_DIRECT_PATH -> row(Action.RETRY, "Försök igen");
+            case CONNECTED -> row(Action.STEAMVR, "Gå in i SteamVR", Action.MENU, "Stäng menyn");
             default -> List.of();
         });
         rows.add(row(Action.PLACE_ON_TABLE, "Lägg på bordet", Action.CENTRE_SCREENS, "Centrera skärmar",
@@ -83,7 +83,10 @@ public record ControlPanel(String title, String text, List<Button> buttons, floa
             case CONFIRM_START -> "Är datorn säkert av?";
             case STARTING -> "Startar datorn";
             case START_TIMED_OUT -> "Datorn svarade inte i tid";
-            case CANNOT_TELL -> "Når varken datorn eller servern";
+            case CANNOT_TELL -> "Når inte datorn";
+            case NO_SERVER -> "Når inte servern";
+            case UDP_BLOCKED -> "Nätverket här blockerar anslutningen";
+            case NO_DIRECT_PATH -> "Datorn är på, men går inte att nå härifrån";
             case NOT_PAIRED -> "Datorn känner inte igen headsetet";
         };
     }
@@ -99,7 +102,10 @@ public record ControlPanel(String title, String text, List<Button> buttons, floa
             case CONFIRM_START -> "Ett tryck på en dator som är igång kan stänga av den.";
             case STARTING -> "Boten har tryckt. Det kan ta upp till tre minuter.";
             case START_TIMED_OUT -> "Boten trycker inte igen av sig själv.";
-            case CANNOT_TELL -> "Kolla headsetets wifi. Det kan också vara servern som ligger nere.";
+            case CANNOT_TELL -> "Kolla headsetets wifi.";
+            case NO_SERVER -> "Kolla headsetets wifi. Servern kan också ligga nere.";
+            case UDP_BLOCKED -> "Byt till ett annat nätverk, till exempel mobilens internetdelning.";
+            case NO_DIRECT_PATH -> "Slå på UPnP i routern hemma, eller öppna UDP-port 47801 till datorn.";
             case NOT_PAIRED -> "Avsluta och parkoppla igen i inställningarna.";
             default -> "";
         };

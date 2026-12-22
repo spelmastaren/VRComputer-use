@@ -32,6 +32,7 @@ import se.vrcu.core.net.HostRoute;
 import se.vrcu.core.net.HostSession;
 import se.vrcu.core.net.HostSession.State;
 import se.vrcu.core.net.LinkRoute;
+import se.vrcu.core.net.SteamVrStart;
 import se.vrcu.core.power.SwitchBot;
 import se.vrcu.core.ui.ControlPanel;
 import se.vrcu.vr.draw.Drawings;
@@ -60,6 +61,7 @@ final class Room implements NativeRoom.Callbacks {
     private final HandlerThread paintThread = new HandlerThread("paint");
     private final ExecutorService pairing = Executors.newSingleThreadExecutor();
     private final Drawings drawings = new Drawings();
+    private final SteamVrStart steamVr = new SteamVrStart();
     private final boolean canStart;
     private Handler painter;
 
@@ -104,7 +106,7 @@ final class Room implements NativeRoom.Callbacks {
         // Looked up every time, since the user can pair again while the room is open.
         route = new HostRoute() {
             private LinkRoute now() { return new LinkRoute(tunnel, settings.hostId()); }
-            @Override public Presence presence() { return now().presence(); }
+            @Override public Reach reach() { return now().reach(); }
             @Override public Endpoint resolve(int hostPort) throws IOException { return now().resolve(hostPort); }
             @Override public void hurry() { now().hurry(); }
         };
@@ -137,7 +139,10 @@ final class Room implements NativeRoom.Callbacks {
     @Override public void onShown(boolean now) {
         if (shown == now) return;
         shown = now;
-        if (!now) gate.releaseAll();
+        if (!now) {
+            gate.releaseAll();
+            steamVr.forget();
+        }
         showMonitors();
     }
 
@@ -163,8 +168,10 @@ final class Room implements NativeRoom.Callbacks {
     }
 
     private ControlPanel buildPanel() {
-        String text = detail;
-        if (state == State.CONNECTED && !problems.isEmpty()) {
+        String text = detail, steam = steamVr.text(System.nanoTime());
+        if (state == State.CONNECTED && !steam.isEmpty()) {
+            text = steam;
+        } else if (state == State.CONNECTED && !problems.isEmpty()) {
             Map.Entry<String, String> first = problems.entrySet().iterator().next();
             Screen screen = screens.get(first.getKey());
             text = (screen == null ? "Skärm" : screen.monitor().name()) + ": " + first.getValue();
@@ -304,6 +311,7 @@ final class Room implements NativeRoom.Callbacks {
                 if (c == null) {
                     headsetControls = true;
                     latency = -1;
+                    steamVr.forget();
                 }
                 updateConnection();
             });
@@ -313,6 +321,11 @@ final class Room implements NativeRoom.Callbacks {
             later(() -> {
                 headsetControls = headset;
                 updateConnection();
+            });
+        }
+        @Override public void onSteamVr(String s, String problem, String message) {
+            later(() -> {
+                if (steamVr.answer(System.nanoTime(), s, problem, message)) SteamVrApp.open(context);
             });
         }
         @Override public void onLatency(int millis) { later(() -> latency = millis); }
@@ -364,6 +377,16 @@ final class Room implements NativeRoom.Callbacks {
                 showRoom = !showRoom;
                 settings.setFlag("show_room", showRoom);
                 NativeRoom.showSurroundings(showRoom);
+            }
+            case STEAMVR -> {
+                ControlClient c = connection;
+                if (c == null) return;
+                if (!SteamVrApp.installed(context)) {
+                    SteamVrApp.openStore(context);
+                    steamVr.fail("ALVR saknas i headsetet. Installera det från sidan som öppnas.");
+                } else if (steamVr.begin(System.nanoTime())) {
+                    c.startSteamVr();
+                }
             }
             case MENU -> menuOpen = !menuOpen;
             case QUIT -> leave.run();
